@@ -30,7 +30,13 @@ class TimeKeeper {
     void _returnPlayer();
     void _doAfterWait();
     void _doWatchDog();
-    
+    void _checkAutoTimer();
+    bool _restoreChecked;
+    uint32_t _timerFallbackDeadline;
+    uint8_t  _timerFallbackVolume;
+    void _checkTimerFallback();
+
+
 };
 
 extern TimeKeeper timekeeper;

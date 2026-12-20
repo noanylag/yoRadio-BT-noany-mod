@@ -8,8 +8,12 @@
 #include "timekeeper.h"
 #include "telnet.h"
 #include "rtcsupport.h"
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+#include "../bt/bt_bridge.h"
+#endif
+
 #include "../displays/tools/l10n.h"
-#ifdef USE_SD
+#if defined(USE_SD) || defined(USE_USB_HOST)
 #include "sdmanager.h"
 #endif
 #ifdef USE_NEXTION
@@ -56,8 +60,8 @@ void Config::init() {
   screensaverPlayingTicks = 0;
   newConfigMode = 0;
   isScreensaver = false;
+  sdPlaylistSelectMode = false;
   memset(tmpBuf, 0, BUFLEN);
-  //bootInfo();
 #if RTCSUPPORTED
   _rtcFound = false;
   BOOTLOG("RTC begin(SDA=%d,SCL=%d)", RTC_SDA, RTC_SCL);
@@ -79,13 +83,44 @@ void Config::init() {
     SDSPI.begin(SD_SPIPINS); // SCK, MISO, MOSI
   #endif
 #endif
+
+    // --- читаем конфиг из EEPROM ---
   eepromRead(EEPROM_START, store);
-  bootInfo(); // https://github.com/e2002/yoradio/pull/149
-  if (store.config_set != 4262) {
-    setDefaults();
+#ifdef USE_USB_HOST
+
+  sdman.setUSBMode(store.usbHostMode);
+#endif
+  bootInfo();
+
+  // --- диагностика ---
+  BOOTLOG("sizeof(config_t)=%u, EEPROM_START+sizeof=%u, EEPROM_SIZE=%u",
+          (unsigned)sizeof(config_t),
+          (unsigned)(EEPROM_START + sizeof(config_t)),
+          (unsigned)EEPROM_SIZE);
+  BOOTLOG("config_set=0x%04X (need 0x10A6), version=%u",
+          store.config_set, store.version);
+
+  // --- если подпись/версия не валидны — сбрасываем и ФИКСИРУЕМ в EEPROM ---
+  if (store.config_set != 4262 || store.version < 1 || store.version > CONFIG_VERSION) {
+    BOOTLOG("Config invalid, applying defaults");
+    setDefaults();               // setDefaults сам делает EEPROM.put + commit
   }
-  if(store.version>CONFIG_VERSION) store.version=1;
-  while(store.version!=CONFIG_VERSION) _setupVersion();
+
+while(store.version != CONFIG_VERSION) _setupVersion();
+if (store.screensaver6E5CStyle > 3) {
+  saveValue(&store.screensaver6E5CStyle, (uint8_t)0);
+}
+if (store.vuAgcPreset < 1 || store.vuAgcPreset > 3) {
+  saveValue(&store.vuAgcPreset, (uint8_t)2);
+}
+if (store.vuSensitivity < 50 || store.vuSensitivity > 130) {
+  saveValue(&store.vuSensitivity, (uint8_t)100);
+}
+
+
+  
+
+
   BOOTLOG("CONFIG_VERSION\t%d", store.version);
   store.play_mode = store.play_mode & 0b11;
   if(store.play_mode>1) store.play_mode=PM_WEB;
@@ -98,13 +133,27 @@ void Config::init() {
   emptyFS = _isFSempty();
   if(emptyFS) BOOTLOG("SPIFFS is empty!");
   ssidsCount = 0;
-  #ifdef USE_SD
+  #if defined(USE_SD) || defined(USE_USB_HOST)
   _SDplaylistFS = getMode()==PM_SDCARD?&sdman:(true?&SPIFFS:_SDplaylistFS);
   #else
   _SDplaylistFS = &SPIFFS;
   #endif
   _bootDone=false;
   setTimeConf();
+}
+
+void Config::loadUSBModeEarly(){
+  EEPROM.begin(EEPROM_SIZE);
+  eepromRead(EEPROM_START, store);
+  store.btSourceEnabled = 0;
+  if(store.config_set != 4262 || store.version < 1 || store.version > CONFIG_VERSION){
+    store.usbHostMode = false;
+  }
+  EEPROM.end();
+}
+
+void Config::setUSBHostMode(bool enabled){
+  saveValue(&store.usbHostMode, enabled);
 }
 
 void Config::_setupVersion(){
@@ -120,7 +169,7 @@ void Config::_setupVersion(){
       saveValue(&store.skipPlaylistUpDown, false);
       break;
     case 3:
-      saveValue(&store.screensaverBlank, false);
+      saveValue(&store.screensaverBlank, (uint8_t)0);;
       saveValue(&store.screensaverPlayingEnabled, false);
       saveValue(&store.screensaverPlayingTimeout, (uint16_t)20);
       saveValue(&store.screensaverPlayingBlank, false);
@@ -129,33 +178,174 @@ void Config::_setupVersion(){
       saveValue(&store.abuff, (uint16_t)(VS1053_CS==255?7:10));
       saveValue(&store.telnet, true);
       saveValue(&store.watchdog, true);
-      saveValue(&store.timeSyncInterval, (uint16_t)60);    //min
-      saveValue(&store.timeSyncIntervalRTC, (uint16_t)24); //hours
-      saveValue(&store.weatherSyncInterval, (uint16_t)30); // min
-    default:
+      saveValue(&store.timeSyncInterval, (uint16_t)60);
+      saveValue(&store.timeSyncIntervalRTC, (uint16_t)24);
+      saveValue(&store.weatherSyncInterval, (uint16_t)30);
       break;
+    case 5:
+      if (store.autoStartTime[0] == '\0') {
+        saveValue(store.autoStartTime, "", sizeof(store.autoStartTime));
+      }
+      if (store.autoStopTime[0] == '\0') {
+        saveValue(store.autoStopTime, "", sizeof(store.autoStopTime));
+      }
+      break;
+    case 6:
+      saveValue(&store.autoTimerEnabled, false);
+      saveValue(&store.autoTimerStation, (uint16_t)0);
+      break;
+    case 7:
+      saveValue(&store.autoTimerLastStart, (uint32_t)0);
+      saveValue(&store.autoTimerLastStop,  (uint32_t)0);
+      break;
+    case 8:
+      saveValue(&store.autoTimerVolume, (uint8_t)12);
+      break;
+    case 9:
+      saveValue(&store.autoTimerDays, (uint8_t)0x7F);
+      break;
+    case 10:
+      saveValue(&store.autoTimerStopAlways, true);
+      break;
+    case 11:
+      saveValue(&store.autoTimerFadeOutSec, (uint16_t)10);
+      break;
+    case 12:
+#if IR_PIN!=255
+      for (uint8_t i = 0; i < 18; i++) store.irActions[i] = i;
+#endif
+      break;
+    case 13:
+      saveValue(&store.screensaverPlayingVu, false);
+      break;
+    case 14:
+      saveValue(&store.muteBtDelay, (uint8_t)MUTE_BT_DELAY);
+      break;
+    case 15:
+      saveValue(&store.screensaverVufadespeed, (uint8_t)8);
+      break;
+    case 16:
+      saveValue(&store.screensaverPlaying6E5C, false);
+      break;
+  case 17:
+    saveValue(&store.screensaver6E5CStyle, (uint8_t)0);
+    saveValue(&store.vuAgcPreset, (uint8_t)2);
+    break;
+  case 18:
+    saveValue(&store.screensaver6E5CCycleMin, (uint8_t)5);
+    break;
+  case 19:
+    saveValue(&store.lastSdPlaylist, (uint8_t)0);
+    break;
+  case 20:
+    saveValue(&store.vuSensitivity, (uint8_t)100);
+    break;
+  case 21:
+#if IR_PIN!=255
+    store.irActionsExtra[0] = IR_SD_PLAYLISTS;
+    store.irActionsExtra[1] = IR_SD_PREV;
+    store.irActionsExtra[2] = IR_SD_NEXT;
+    store.irActionsExtra[3] = IR_SEEK_BACK;
+    store.irActionsExtra[4] = IR_SEEK_FORWARD;
+    store.irActionsExtra[5] = IR_POWER;
+    memset(store.irValuesExtra, 0, sizeof(store.irValuesExtra));
+#endif
+    break;
+  case 22:
+    saveValue(&store.autoTimerSource, (uint8_t)0);
+    break;
+  case 23:
+#if IR_PIN!=255
+    store.irActionPause = IR_PAUSE;
+    memset(store.irValuesExtra[IR_EXTRA_CODE_COUNT - 1], 0,
+           sizeof(store.irValuesExtra[IR_EXTRA_CODE_COUNT - 1]));
+#endif
+    break;
+    case 24:
+    saveValue(&store.usbHostMode, false);
+    break;
+  case 25:
+#if IR_PIN!=255
+    store.irActionBtSource = IR_BT_SOURCE;
+    memset(store.irValuesExtra[IR_EXTRA_CODE_COUNT - 1], 0,
+           sizeof(store.irValuesExtra[IR_EXTRA_CODE_COUNT - 1]));
+#endif
+    break;
   }
+
+
   currentVersion++;
   saveValue(&store.version, currentVersion);
 }
+#if !defined(DSP_LCD) && !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+  extern void startBlankFadeOut();
+  extern void startBlankWakeup();
+  extern void tickFader();
+  extern volatile bool isEyeFadingOut;
+  extern volatile bool isEyeFadingIn;
+#endif
 
-void Config::changeMode(int newmode){
-#ifdef USE_SD
-  bool pir = player.isRunning();
-  if(SDC_CS==255) return;
-  if(getMode()==PM_SDCARD) {
-    sdResumePos = player.getAudioFilePosition();					// *******************************
-  }
-  if(network.status==SOFT_AP || display.mode()==LOST){
+
+
+
+
+void Config::changeMode(int newmode, uint8_t sdAttempts){
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  if(SDC_CS==255 && !config.store.usbHostMode) return;
+  if(network.status==SOFT_AP || (display.mode()==LOST && newmode!=PM_WEB && sdman.ready)){
     saveValue(&store.play_mode, static_cast<uint8_t>(PM_SDCARD));
     delay(50);
     ESP.restart();
   }
+  const bool pir = player.isRunning();
+  const bool switchingFromPlayingSdToWeb =
+      getMode() == PM_SDCARD &&
+      (pir || player.status() == PLAYING) &&
+      (newmode == PM_WEB || newmode < 0 || newmode > MAX_PLAY_MODE);
+  if (switchingFromPlayingSdToWeb) {
+    player.sendCommand({PR_CHANGE_MODE, PM_WEB});
+    return;
+  }
+
+#if !defined(DSP_LCD) && !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+  extern volatile bool pendingSourceChange;
+  extern volatile int pendingSourceMode;
+  extern volatile uint8_t pendingSourceSdAttempts;
+  extern void startPlayerExitTransition();
+  if (_bootDone) {
+    if (pendingSourceChange) return; // Переход уже идёт
+    pendingSourceMode = newmode;
+    pendingSourceSdAttempts = sdAttempts;
+    pendingSourceChange = true;
+    startPlayerExitTransition(); // Мгновенно запускаем плавное гашение и НЕ блокируем поток!
+    return;
+  }
+#endif
+  executePendingChangeMode(newmode, sdAttempts);
+#endif
+}
+
+void Config::executePendingChangeMode(int newmode, uint8_t sdAttempts){
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  bool wasBluetooth = false;
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  wasBluetooth = bluetoothActive;
+  if(wasBluetooth) setBluetoothMode(false);
+#endif
+  bool pir = player.isRunning();
+  if(getMode()==PM_SDCARD && pir) {
+    sdResumePos = player.getAudioFilePosition();
+  }
+
   if(!sdman.ready && newmode!=PM_WEB) {
-    if(!sdman.start()){
+    if(!sdman.start(sdAttempts)){
       Serial.println("##[ERROR]#\tSD Not Found");
       netserver.requestOnChange(GETPLAYERMODE, 0);
       sdman.stop();
+#if !defined(DSP_LCD) && !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+      extern void confirmEyeDrawn();
+      if (_bootDone) confirmEyeDrawn();
+#endif
       return;
     }
   }
@@ -165,6 +355,7 @@ void Config::changeMode(int newmode){
   }else{
     store.play_mode=(playMode_e)newmode;
   }
+  sdPlaylistSelectMode = false;
   saveValue(&store.play_mode, store.play_mode, true, true);
   _SDplaylistFS = getMode()==PM_SDCARD?&sdman:(true?&SPIFFS:_SDplaylistFS);
   if(getMode()==PM_SDCARD){
@@ -177,40 +368,212 @@ void Config::changeMode(int newmode){
     delay(50);
   }
   if(getMode()==PM_WEB) {
-    if(network.status==SDREADY) ESP.restart();
+    if(network.status==SDREADY && sdman.ready) ESP.restart();
     sdman.stop();
   }
   if(!_bootDone) return;
   initPlaylistMode();
   if (pir) player.sendCommand({PR_PLAY, getMode()==PM_WEB?store.lastStation:store.lastSdStation});
-  netserver.resetQueue();
-  //netserver.requestOnChange(GETPLAYERMODE, 0);
+  
   netserver.requestOnChange(GETINDEX, 0);
-  //netserver.requestOnChange(GETMODE, 0);
- // netserver.requestOnChange(CHANGEMODE, 0);
+  screensaverTicks = SCREENSAVERSTARTUPDELAY; screensaverPlayingTicks = SCREENSAVERSTARTUPDELAY;
   display.resetQueue();
   display.putRequest(NEWMODE, PLAYER);
   display.putRequest(NEWSTATION);
+#if !defined(DSP_LCD) && !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+  extern void confirmEyeDrawn();
+  const uint32_t drawWaitStart = millis();
+  while (display.mode() != PLAYER && (millis() - drawWaitStart) < 1000UL) {
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  vTaskDelay(pdMS_TO_TICKS(80));
+  confirmEyeDrawn(); // Запускаем точно такой же плавный розжиг, как после аналоговых часов!
+#endif
 #endif
 }
 
-void Config::initSDPlaylist() {
-#ifdef USE_SD
-  //store.countStation = 0;
-  bool doIndex = !sdman.exists(INDEX_SD_PATH);
-  if(doIndex) sdman.indexSDPlaylist();
-  if (SDPLFS()->exists(INDEX_SD_PATH)) {
-    File index = SDPLFS()->open(INDEX_SD_PATH, "r");
-    //store.countStation = index.size() / 4;
-    if(doIndex){
-      lastStation(_randomStation());
-      sdResumePos = 0;
+
+
+static bool s_wasPlayingBeforeBt = false;
+static bool s_btOffSent = false;
+static uint8_t s_savedRadioVolume = 255;
+
+void Config::setBluetoothMode(bool active){
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if(bluetoothActive == active) return;
+  player.setOutputPins(false, active);
+  if(active) {
+    s_savedRadioVolume = store.volume;
+    s_wasPlayingBeforeBt = player.isRunning() || (config.store.smartstart == 1);
+    memset(station.title, 0, BUFLEN);
+    player.sendCommand({PR_STOP_BT, 0});
+  } else {
+    if (s_savedRadioVolume != 255) {
+      setVolume(s_savedRadioVolume);
+      s_savedRadioVolume = 255;
     }
-    index.close();
-    //saveValue(&store.countStation, store.countStation, true, true);
+
+    s_btOffSent = false;
+    if (btBridge.state().status.play == JBT_PLAY_PLAYING) {
+      btBridge.sendKey(JBT_KEY_PAUSE);
+    }
+    if (MUTE_PIN != 255) {
+      const bool muteLevel = MUTE_LOCK ? !MUTE_VAL : MUTE_VAL;
+      digitalWrite(MUTE_PIN, muteLevel);
+    }
+    setTitle(s_wasPlayingBeforeBt ? LANG::const_PlConnect : LANG::const_PlStopped);
   }
-#endif //#ifdef USE_SD
+
+  bluetoothActive = active;
+  _bluetoothTransitionStart = millis();
+  _bluetoothTransition = active ? BT_ENABLE_PENDING : BT_DISABLE_PENDING;
+  display.resetQueue();
+  display.putRequest(NEWMODE, active ? BLUETOOTH : PLAYER);
+  netserver.requestOnChange(GETPLAYERMODE, 0);
+#else
+  (void)active;
+#endif
 }
+
+void Config::loopBluetooth(){
+  btBridge.loop();
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  const bluetoothTransition_e transition = _bluetoothTransition;
+
+  if(transition == BT_IDLE) return;
+
+  if(MUTE_PIN != 255) {
+    const bool muteLevel = MUTE_LOCK ? !MUTE_VAL : MUTE_VAL;
+    digitalWrite(MUTE_PIN, muteLevel);
+  }
+
+  const uint32_t elapsed = (uint32_t)(millis() - _bluetoothTransitionStart);
+
+  if (transition == BT_ENABLE_PENDING) {
+    if (elapsed < 150UL) return;
+    btBridge.setMode(JBT_MODE_SINK);
+    _bluetoothTransition = BT_IDLE;
+    } else if (transition == BT_DISABLE_PENDING) {
+    if (!s_btOffSent && elapsed >= 120UL) {
+      btBridge.setMode(store.btSourceEnabled ? JBT_MODE_SOURCE : JBT_MODE_OFF);
+      s_btOffSent = true;
+    }
+    if (elapsed < 320UL) return;
+    player.sendCommand({PR_RESTORE_I2S, 0});
+    player.setVol(store.volume);
+    if (s_wasPlayingBeforeBt) {
+      player.sendCommand({PR_PLAY, lastStation()});
+    } else if (MUTE_PIN != 255) {
+      digitalWrite(MUTE_PIN, MUTE_LOCK ? !MUTE_VAL : MUTE_VAL);
+    }
+    if (store.btSourceEnabled) {
+      uint32_t sr = player.getSampleRate();
+      if (sr < 8000 || sr > 96000) sr = 44100;
+      btBridge.sendI2SFormat(sr, 32, 2);
+    }
+    _bluetoothTransition = BT_IDLE;
+  }
+
+#endif
+}
+
+
+
+
+bool Config::bluetoothPinReady() const {
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  return bluetoothActive && _bluetoothTransition != BT_ENABLE_PENDING;
+#else
+  return false;
+#endif
+}
+
+void Config::toggleBluetooth(){
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if(!bluetoothActive){
+    setBluetoothMode(true);
+    return;
+  }
+  setBluetoothMode(false);
+#ifdef USE_SD
+  if(getMode() != PM_WEB && SDC_CS != 255 && sdman.ready) changeMode(PM_WEB);
+#endif
+  display.putRequest(NEWMODE, PLAYER);
+  netserver.requestOnChange(GETPLAYERMODE, 0);
+#endif
+}
+
+void Config::cycleSource(){
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if(bluetoothActive){
+    toggleBluetooth();
+    return;
+  }
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  if(getMode() == PM_WEB){
+    // Проверяем наличие SD-карты ДО запуска асинхронного перехода changeMode(),
+    // иначе отложенный executePendingChangeMode() через 1 секунду выключит Bluetooth!
+    if (SDC_CS != 255 && (sdman.ready || sdman.start(1))) {
+      changeMode(PM_SDCARD, 1);
+      return;
+    }
+    toggleBluetooth();
+    return;
+  }
+#endif
+  toggleBluetooth();
+#else
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  changeMode();
+#endif
+#endif
+}
+
+
+
+
+bool Config::initSDPlaylist(bool forceReindex) {
+  sdPlaylistSelectMode = false;
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  bool needsIndex = forceReindex ||
+      !sdman.exists(SD_PLAYLISTS_LIST) ||
+      !sdman.exists(SD_PLAYLISTS_INDEX);
+  if (!needsIndex) {
+    File list = sdman.open(SD_PLAYLISTS_LIST, "r");
+    File index = sdman.open(SD_PLAYLISTS_INDEX, "r");
+    needsIndex = !list || !index || list.size() == 0 || index.size() == 0;
+    if (list) list.close();
+    if (index) index.close();
+  }
+  if (needsIndex && !sdman.indexSDPlaylists()) return false;
+
+  const uint16_t count = sdman.playlistCount();
+  if (count == 0) return false;
+  snprintf(_realIndexPath, sizeof(_realIndexPath), SD_PLAYLISTS_DIR "/pl_%u.idx", store.lastSdPlaylist);
+  if (store.lastSdPlaylist >= count || !sdman.exists(_realIndexPath)) {
+    saveValue(&store.lastSdPlaylist, (uint8_t)0);
+    saveValue(&store.lastSdStation, (uint16_t)1);
+    sdResumePos = 0;
+  }
+  snprintf(_realIndexPath, sizeof(_realIndexPath), SD_PLAYLISTS_DIR "/pl_%u.idx", store.lastSdPlaylist);
+  uint16_t trackCount = 0;
+  File idxFile = sdman.open(_realIndexPath, "r");
+  if (idxFile) {
+    trackCount = idxFile.size() / sizeof(uint32_t);
+    idxFile.close();
+  }
+  if (store.lastSdStation == 0 || store.lastSdStation > trackCount) {
+    saveValue(&store.lastSdStation, (uint16_t)(trackCount ? 1 : 0));
+    sdResumePos = 0;
+  }
+  return true;
+#else
+  (void)forceReindex;
+  return false;
+#endif
+}
+
+
 
 bool Config::spiffsCleanup(){
   bool ret = (SPIFFS.exists(PLAYLIST_SD_PATH)) || (SPIFFS.exists(INDEX_SD_PATH)) || (SPIFFS.exists(INDEX_PATH));
@@ -232,13 +595,28 @@ char * Config::ipToStr(IPAddress ip){
   snprintf(ipBuf, 16, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
   return ipBuf;
 }
-bool Config::prepareForPlaying(uint16_t stationId){
-  setDspOn(1);
+bool Config::prepareForPlaying(uint16_t stationId, bool wakeDisplay){
+  if (wakeDisplay) {
+    #if BRIGHTNESS_PIN!=255
+      extern volatile bool isEyeFadingOut;
+      extern volatile bool isEyeFadingIn;
+      if (!isEyeFadingOut && !isEyeFadingIn) {
+        if (!store.faderon) {
+          setDspOn(1);            // мгновенно, если fader выключен
+        } else {
+          display.wakeup();       // только разбудить, яркость — через fader
+        }
+      }
+    #else
+      setDspOn(1);
+    #endif
+    screensaverTicks=SCREENSAVERSTARTUPDELAY;
+    screensaverPlayingTicks=SCREENSAVERSTARTUPDELAY;
+  }
+
   vuThreshold = 0;
-  screensaverTicks=SCREENSAVERSTARTUPDELAY;
-  screensaverPlayingTicks=SCREENSAVERSTARTUPDELAY;
   if(getMode()!=PM_SDCARD) {
-    display.putRequest(PSTOP);
+    display.putRequest(PSTOP, 1);
   }
   
   if(!loadStation(stationId)) return false;
@@ -247,7 +625,7 @@ bool Config::prepareForPlaying(uint16_t stationId){
   setBitrateFormat(BF_UNKNOWN);
   display.putRequest(DBITRATE);
   display.putRequest(NEWSTATION);
-  display.putRequest(NEWMODE, PLAYER);
+  if (wakeDisplay) display.putRequest(NEWMODE, PLAYER);
   netserver.requestOnChange(STATION, 0);
   netserver.requestOnChange(MODE, 0);
   netserver.loop();
@@ -258,18 +636,18 @@ bool Config::prepareForPlaying(uint16_t stationId){
 }
 void Config::configPostPlaying(uint16_t stationId){
   if(getMode()==PM_SDCARD) {
-    sdResumePos = 0;
+    
     saveValue(&store.lastSdStation, stationId);
   }
   if(store.smartstart!=2) setSmartStart(1);
   netserver.requestOnChange(MODE, 0);
-  //display.putRequest(NEWMODE, PLAYER);
-  display.putRequest(PSTART);
+  display.putRequest(PSTART, 1);
 }
 void Config::initPlaylistMode(){
   uint16_t _lastStation = 0;
   uint16_t cs = playlistLength();
-  #ifdef USE_SD
+  #if defined(USE_SD) || defined(USE_USB_HOST)
+
     if(getMode()==PM_SDCARD){
       if(!sdman.start()){
         store.play_mode=PM_WEB;
@@ -281,28 +659,25 @@ void Config::initPlaylistMode(){
           if(_bootDone) Serial.println("Waiting for SD card indexing..."); else BOOTLOG("Waiting for SD card indexing...");
           initSDPlaylist();
           if(_bootDone) Serial.println("done"); else BOOTLOG("done");
+          cs = playlistLength();
           _lastStation = store.lastSdStation;
           
           if(_lastStation>cs && cs>0){
             _lastStation=1;
           }
-          if(_lastStation==0) {
-            _lastStation = _randomStation();
-          }
+          if(_lastStation==0 && cs>0) _lastStation = 1;
       }
     }else{
       Serial.println("done");
       _lastStation = store.lastStation;
     }
-  #else //ifdef USE_SD
+  #else
     store.play_mode=PM_WEB;
     _lastStation = store.lastStation;
   #endif
   if(getMode()==PM_WEB && !emptyFS) initPlaylist();
   log_i("%d" ,_lastStation);
-  if (_lastStation == 0 && cs > 0) {
-    _lastStation = getMode()==PM_WEB?1:_randomStation();
-  }
+  if (_lastStation == 0 && cs > 0) _lastStation = 1;
   lastStation(_lastStation);
   saveValue(&store.play_mode, store.play_mode, true, true);
   _bootDone = true;
@@ -311,7 +686,10 @@ void Config::initPlaylistMode(){
 
 void Config::_initHW(){
   loadTheme();
+  btBridge.init();
   #if IR_PIN!=255
+
+
   eepromRead(EEPROM_START_IR, ircodes);
   if(ircodes.ir_set!=4224){
     ircodes.ir_set=4224;
@@ -378,17 +756,18 @@ template <class T> int Config::eepromWrite(int ee, const T& value) {
 
 template <class T> int Config::eepromRead(int ee, T& value) {
   uint8_t* p = (uint8_t*)(void*)&value;
-  int i;;
+  int i;
   for (i = 0; i < sizeof(value); i++)
     *p++ = EEPROM.read(ee++);
   return i;
 }
 
 void Config::reset(){
-  setDefaults();
+  setDefaults();      // setDefaults сам делает EEPROM.put + commit
   delay(500);
   ESP.restart();
 }
+
 void Config::enableScreensaver(bool val){
   saveValue(&store.screensaverEnabled, val);
 #ifndef DSP_LCD
@@ -402,13 +781,81 @@ void Config::setScreensaverTimeout(uint16_t val){
   display.putRequest(NEWMODE, PLAYER);
 #endif
 }
-void Config::setScreensaverBlank(bool val){
+#if !defined(DSP_LCD) && !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+  extern uint8_t current_bl;
+  extern volatile uint8_t eyeFadeInTargetBl;
+  extern void startFaderWakeup(uint8_t targetBl);
+#endif
+
+void Config::setScreensaverBlank(uint8_t val){
+  if (val > 2) val = 0;
   saveValue(&store.screensaverBlank, val);
 #ifndef DSP_LCD
   display.putRequest(NEWMODE, PLAYER);
 #endif
 }
+
+void Config::setScreensaverStopType(uint8_t val){
+  if (val > 3) val = 0;
+  const bool newEnabled = (val > 0);
+  const uint8_t newBlankMode = (val > 0) ? (val - 1) : 0; // 0: Digital, 1: Analog, 2: Blank
+
+#ifndef DSP_LCD
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  const bool btPlaying = bluetoothActive &&
+                         (btBridge.state().status.play == JBT_PLAY_PLAYING || btBridge.isAudioActive());
+#else
+  const bool btPlaying = false;
+#endif
+  const bool isStoppedNow = !player.isRunning() && !player.isPaused() && !btPlaying;
+  const bool activeInStopScreensaver = isStoppedNow &&
+      (isScreensaver || display.mode() == SCREENSAVER || display.mode() == SCREENBLANK);
+
+  // Сценарий А: Был Выключен (0) -> Выбрали активный режим (1, 2 или 3)
+  if (!activeInStopScreensaver) {
+    saveValue(&store.screensaverEnabled, newEnabled, false);
+    saveValue(&store.screensaverBlank, newBlankMode, true);
+    if (isStoppedNow && newEnabled) {
+      screensaverTicks = SCREENSAVERSTARTUPDELAY;
+    }
+    return;
+  }
+
+  // Сценарий Д: Был активен любой скринсейвер (1..3) -> Выбрали Выключен (0)
+  if (!newEnabled) {
+    saveValue(&store.screensaverEnabled, false, false);
+    saveValue(&store.screensaverBlank, (uint8_t)0, true);
+    screensaverTicks = SCREENSAVERSTARTUPDELAY;
+    display.putRequest(NEWMODE, bluetoothActive ? BLUETOOTH : PLAYER);
+    return;
+  }
+
+
+  // Сценарии Б, В, Г: Переключение между Digital (1), Analog (2) и Blank (3) на лету
+  isScreensaver = false;
+  saveValue(&store.screensaverEnabled, true, false);
+  saveValue(&store.screensaverBlank, newBlankMode, true);
+  screensaverTicks = SCREENSAVERSTARTUPDELAY;
+
+  #if !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+    if (newBlankMode != 2) {
+      const uint8_t fullBr = map(store.brightness, 0, 100, 0, 255);
+      eyeFadeInTargetBl = store.faderon ? store.fadermin : fullBr;
+    }
+  #endif
+
+  const displayMode_e targetMode = (newBlankMode == 2) ? SCREENBLANK : SCREENSAVER;
+  display.putRequest(NEWMODE, targetMode);
+#else
+  saveValue(&store.screensaverEnabled, newEnabled, false);
+  saveValue(&store.screensaverBlank, newBlankMode, true);
+  display.putRequest(NEWMODE, newEnabled ? (newBlankMode == 2 ? SCREENBLANK : SCREENSAVER) : PLAYER);
+#endif
+}
+
+
 void Config::setScreensaverPlayingEnabled(bool val){
+
   saveValue(&store.screensaverPlayingEnabled, val);
 #ifndef DSP_LCD
   display.putRequest(NEWMODE, PLAYER);
@@ -427,6 +874,157 @@ void Config::setScreensaverPlayingBlank(bool val){
   display.putRequest(NEWMODE, PLAYER);
 #endif
 }
+
+void Config::setScreensaverPlayingVu(bool val){
+  saveValue(&store.screensaverPlayingVu, val);
+#ifndef DSP_LCD
+  display.putRequest(NEWMODE, PLAYER);
+#endif
+}
+
+void Config::setScreensaverPlaying6E5C(bool val){
+
+#ifndef DSP_LCD
+  if (isScreensaver) {
+    isScreensaver = false;
+    screensaverPlayingTicks = 0;
+    display.putRequest(NEWMODE, PLAYER);
+  }
+#endif
+  saveValue(&store.screensaverPlaying6E5C, val);
+#ifndef DSP_LCD
+  if (display.mode() != PLAYER) {
+    display.putRequest(NEWMODE, PLAYER);
+  }
+#endif
+}
+
+
+
+extern void trigger6E5CStyleMorph(uint8_t targetStyle);
+
+void Config::setScreensaver6E5CStyle(uint8_t val){
+  if (val > 3) val = 0;
+#ifndef DSP_LCD
+  const bool inEyeNow = (display.mode() == SCREENSAVER) &&
+      store.screensaverPlayingVu &&
+      store.screensaverPlaying6E5C;
+  if (inEyeNow) {
+    trigger6E5CStyleMorph(val);
+  }
+#endif
+  saveValue(&store.screensaver6E5CStyle, val);
+#ifndef DSP_LCD
+  if (!inEyeNow) {
+    display.putRequest(NEWMODE, bluetoothActive ? BLUETOOTH : PLAYER);
+  }
+#endif
+}
+
+void Config::setScreensaverVuType(uint8_t val){
+  if (val > 4) val = 0;
+  const bool newEnabled = (val > 0);
+  const bool useVu      = (val == 2 || val == 3);
+  const bool use6E5C    = (val == 3);
+  const bool useBlank   = (val == 4);
+
+#ifndef DSP_LCD
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  const bool btPlaying = bluetoothActive &&
+                         (btBridge.state().status.play == JBT_PLAY_PLAYING || btBridge.isAudioActive());
+#else
+  const bool btPlaying = false;
+#endif
+  const bool activePlayOrPause = player.isRunning() || player.isPaused() || btPlaying;
+  const bool activeInPlayingScreensaver = activePlayOrPause &&
+      (isScreensaver || display.mode() == SCREENSAVER || display.mode() == SCREENBLANK);
+
+  // Сценарий А: Не в активном скринсейвере воспроизведения -> сохраняем и перезапускаем таймер
+  if (!activeInPlayingScreensaver) {
+    saveValue(&store.screensaverPlayingEnabled, newEnabled, false);
+    saveValue(&store.screensaverPlayingVu, useVu, false);
+    saveValue(&store.screensaverPlaying6E5C, use6E5C, false);
+    saveValue(&store.screensaverPlayingBlank, useBlank, true);
+    if (activePlayOrPause && newEnabled) {
+      screensaverPlayingTicks = SCREENSAVERSTARTUPDELAY;
+    }
+    return;
+  }
+
+  // Сценарий Д: Был активен скринсейвер (1..4) -> Выбрали Disabled (0)
+  if (!newEnabled) {
+    saveValue(&store.screensaverPlayingEnabled, false, false);
+    saveValue(&store.screensaverPlayingVu, false, false);
+    saveValue(&store.screensaverPlaying6E5C, false, false);
+    saveValue(&store.screensaverPlayingBlank, false, true);
+    screensaverPlayingTicks = SCREENSAVERSTARTUPDELAY;
+    display.putRequest(NEWMODE, bluetoothActive ? BLUETOOTH : PLAYER);
+    return;
+  }
+
+
+  // Сценарии Б, В, Г: Смена типа скринсейвера на лету (1..4) через угасание -> перерисовку -> розжиг
+    #if !defined(DSP_LCD) && !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+  extern volatile bool eyeReadyToDraw;
+  extern uint8_t current_bl;
+  if (_bootDone) {
+    startBlankFadeOut();
+    const uint32_t fadeWaitStart = millis();
+    while (isEyeFadingOut && (millis() - fadeWaitStart) < 3000UL) {
+      tickFader();
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    // Фиксируем полную темноту на всё время монтирования и индексации SD-карты
+    isEyeFadingOut = false;
+    eyeReadyToDraw = true;
+    current_bl = 0;
+    analogWrite(BRIGHTNESS_PIN, 0);
+  }
+#endif
+
+
+
+  isScreensaver = false;
+  saveValue(&store.screensaverPlayingEnabled, true, false);
+  saveValue(&store.screensaverPlayingVu, useVu, false);
+  saveValue(&store.screensaverPlaying6E5C, use6E5C, false);
+  saveValue(&store.screensaverPlayingBlank, useBlank, true);
+
+  screensaverPlayingTicks = SCREENSAVERSTARTUPDELAY;
+  display.putRequest(NEWMODE, useBlank ? SCREENBLANK : SCREENSAVER);
+  vTaskDelay(pdMS_TO_TICKS(80));
+
+  #if !defined(DSP_OLED) && defined(BRIGHTNESS_PIN) && BRIGHTNESS_PIN != 255
+    if (!useBlank) {
+      const uint8_t fullBr = map(store.brightness, 0, 100, 0, 255);
+      // Для VU и 6E5C розжиг идёт до полной яркости fullBr, для цифровых часов — до fadermin (если включён фейдер)
+      const uint8_t targetBl = (useVu || !store.faderon) ? fullBr : store.fadermin;
+      startFaderWakeup(targetBl);
+    } else {
+      analogWrite(BRIGHTNESS_PIN, 0);
+    }
+  #endif
+#else
+  saveValue(&store.screensaverPlayingEnabled, newEnabled, false);
+  saveValue(&store.screensaverPlayingVu, useVu, false);
+  saveValue(&store.screensaverPlaying6E5C, use6E5C, false);
+  saveValue(&store.screensaverPlayingBlank, useBlank, true);
+  display.putRequest(NEWMODE, newEnabled ? (useBlank ? SCREENBLANK : SCREENSAVER) : PLAYER);
+#endif
+}
+
+
+
+void Config::setAutoTimerSource(uint8_t val){
+  if (val > 2) val = 0;
+  saveValue(&store.autoTimerSource, val, true, true);
+}
+
+
+
+
+
+// === FIX: setSntpOne сохраняет значение ВСЕГДА (в т.ч. пустое) ===
 void Config::setSntpOne(const char *val){
   bool tzdone = false;
   if (strlen(val) > 0 && strlen(store.sntp2) > 0) {
@@ -438,9 +1036,26 @@ void Config::setSntpOne(const char *val){
   }
   if (tzdone) {
     timekeeper.forceTimeSync = true;
-    saveValue(config.store.sntp1, val, 35);
   }
+  saveValue(config.store.sntp1, val, 35);
 }
+
+// === FIX: новый сеттер для второго NTP-сервера ===
+void Config::setSntpTwo(const char *val){
+  bool tzdone = false;
+  if (strlen(val) > 0 && strlen(store.sntp1) > 0) {
+    configTime(store.tzHour * 3600 + store.tzMin * 60, getTimezoneOffset(), store.sntp1, val);
+    tzdone = true;
+  } else if (strlen(val) > 0) {
+    configTime(store.tzHour * 3600 + store.tzMin * 60, getTimezoneOffset(), val);
+    tzdone = true;
+  }
+  if (tzdone) {
+    timekeeper.forceTimeSync = true;
+  }
+  saveValue(config.store.sntp2, val, 35);
+}
+
 void Config::setShowweather(bool val){
   config.saveValue(&config.store.showweather, val);
   timekeeper.forceWeather = true;
@@ -450,6 +1065,10 @@ void Config::setWeatherKey(const char *val){
   saveValue(store.weatherkey, val, WEATHERKEY_LENGTH);
   display.putRequest(NEWMODE, CLEAR);
   display.putRequest(NEWMODE, PLAYER);
+
+
+
+  
 }
 void Config::setSDpos(uint32_t val){
   if (getMode()==PM_SDCARD){
@@ -458,7 +1077,7 @@ void Config::setSDpos(uint32_t val){
       player.setResumeFilePos(val-player.sd_min);
       player.sendCommand({PR_PLAY, config.store.lastSdStation});
     }else{
-      player.setAudioFilePosition(val-player.sd_min);					// *******************************
+      player.setAudioFilePosition(val-player.sd_min);
     }
   }
 }
@@ -470,23 +1089,70 @@ void Config::setIrBtn(int val){
   netserver.irValsToWs();
   if (irindex < 0) saveIR();
 }
+
+uint64_t Config::irCode(uint8_t button, uint8_t slot) const {
+  if (button < IR_CODE_BASE_COUNT) return ircodes.irVals[button][slot];
+  return store.irValuesExtra[button - IR_CODE_BASE_COUNT][slot];
+}
+
+void Config::setIrCode(uint8_t button, uint8_t slot, uint64_t value) {
+  if (button < IR_CODE_BASE_COUNT) {
+    ircodes.irVals[button][slot] = value;
+  } else {
+    store.irValuesExtra[button - IR_CODE_BASE_COUNT][slot] = value;
+  }
+}
+
+uint8_t Config::irAction(uint8_t button) const {
+  if (button < IR_LEGACY_BUTTON_COUNT) return store.irActions[button];
+  if (button == IR_BT_SOURCE) return IR_BT_SOURCE; // Жёстко зафиксированная функция кнопки 25
+  if (button == IR_PAUSE) return store.irActionPause;
+  return store.irActionsExtra[button - IR_LEGACY_BUTTON_COUNT];
+}
+
+void Config::setIrAction(uint8_t button, uint8_t action) {
+  if (button == IR_BT_SOURCE) {
+    saveValue(&store.irActionBtSource, (uint8_t)IR_BT_SOURCE);
+    return;
+  }
+  if (button < IR_LEGACY_BUTTON_COUNT) {
+    saveValue(&store.irActions[button], action);
+  } else if (button == IR_PAUSE) {
+    saveValue(&store.irActionPause, action);
+  } else {
+    saveValue(&store.irActionsExtra[button - IR_LEGACY_BUTTON_COUNT], action);
+  }
+}
+
 #endif
 void Config::resetSystem(const char *val, uint8_t clientId){
   if (strcmp(val, "system") == 0) {
+    saveValue(&store.vuAgcPreset, (uint8_t)2, false);
     saveValue(&store.smartstart, (uint8_t)2, false);
     saveValue(&store.audioinfo, false, false);
     saveValue(&store.vumeter, false, false);
+    
     saveValue(&store.softapdelay, (uint8_t)0, false);
     saveValue(&store.abuff, (uint16_t)(VS1053_CS==255?7:10), false);
     saveValue(&store.telnet, true);
     saveValue(&store.watchdog, true);
+    saveValue(&store.muteBtDelay, (uint8_t)MUTE_BT_DELAY);
     snprintf(store.mdnsname, MDNS_LENGTH, "yoradio-%x", (unsigned int)getChipId());
     saveValue(store.mdnsname, store.mdnsname, MDNS_LENGTH, true, true);
     display.putRequest(NEWMODE, CLEAR); display.putRequest(NEWMODE, PLAYER);
     netserver.requestOnChange(GETSYSTEM, clientId);
     return;
   }
-  if (strcmp(val, "screen") == 0) {
+
+   if (strcmp(val, "screen") == 0) {
+	   saveValue(&store.vufadespeed, (uint8_t)8, false);
+    saveValue(&store.screensaverPlaying6E5C, false, false);
+    saveValue(&store.screensaver6E5CStyle, (uint8_t)0, false);
+    saveValue(&store.screensaver6E5CCycleMin, (uint8_t)5, false);
+    saveValue(&store.screensaverVufadespeed, (uint8_t)8, false);
+    saveValue(&store.vuSensitivity, (uint8_t)100, false);
+
+
     saveValue(&store.flipscreen, false, false);
     display.flip();
     saveValue(&store.invertdisplay, false, false);
@@ -499,13 +1165,14 @@ void Config::resetSystem(const char *val, uint8_t clientId){
     saveValue(&store.numplaylist, false);
     saveValue(&store.screensaverEnabled, false);
     saveValue(&store.screensaverTimeout, (uint16_t)20);
-    saveValue(&store.screensaverBlank, false);
+    saveValue(&store.screensaverBlank, (uint8_t)0);
     saveValue(&store.screensaverPlayingEnabled, false);
     saveValue(&store.screensaverPlayingTimeout, (uint16_t)20);
     saveValue(&store.screensaverPlayingBlank, false);
-    saveValue(&store.faderon, false);						// ******************************************
-    saveValue(&store.fadermin, (uint8_t)2);				// ******************************************
-    saveValue(&store.fadertimeout, (uint16_t)60);			// ******************************************
+    saveValue(&store.screensaverPlayingVu, false);
+    saveValue(&store.faderon, false);
+    saveValue(&store.fadermin, (uint8_t)2);
+    saveValue(&store.fadertimeout, (uint16_t)60);
     display.putRequest(NEWMODE, CLEAR); display.putRequest(NEWMODE, PLAYER);
     netserver.requestOnChange(GETSCREEN, clientId);
     return;
@@ -526,10 +1193,9 @@ void Config::resetSystem(const char *val, uint8_t clientId){
     saveValue(&store.showweather, false, false);
     saveValue(store.weatherlat, "55.7512", 10, false);
     saveValue(store.weatherlon, "37.6184", 10, false);
-    saveValue(&store.grndlevel, (uint16_t)GRND_HEIGHT, false);	// ******************************************
+    saveValue(&store.grndlevel, (uint16_t)GRND_HEIGHT, false);
     saveValue(store.weatherkey, "", WEATHERKEY_LENGTH);
     saveValue(&store.weatherSyncInterval, (uint16_t)30);
-    //network.trueWeather=false;
     display.putRequest(NEWMODE, CLEAR); display.putRequest(NEWMODE, PLAYER);
     netserver.requestOnChange(GETWEATHER, clientId);
     return;
@@ -549,8 +1215,6 @@ void Config::resetSystem(const char *val, uint8_t clientId){
     return;
   }
 }
-
-
 
 void Config::setDefaults() {
   store.config_set = 4262;
@@ -579,14 +1243,15 @@ void Config::setDefaults() {
   store.dspon=true;
   store.brightness=100;
   store.contrast=55;
-  strlcpy(store.sntp1,"ntp1.ntp-servers.net", 35);
-  strlcpy(store.sntp2,"2.ru.pool.ntp.org", 35);
+  strlcpy(store.sntp1,"ntp1.time.in.ua", 35);
+  strlcpy(store.sntp2,"time.google.com", 35);
   store.showweather=false;
   strlcpy(store.weatherlat,"55.7512", 10);
   strlcpy(store.weatherlon,"37.6184", 10);
   strlcpy(store.weatherkey,"", WEATHERKEY_LENGTH);
-  store._reserved = 0;
+  store.btSourceEnabled = 0;
   store.lastSdStation = 0;
+  store.lastSdPlaylist = 0;
   store.sdsnuffle = false;
   store.volsteps = 1;
   store.encacc = 200;
@@ -605,20 +1270,33 @@ void Config::setDefaults() {
   store.rotate90 = false;
   store.screensaverEnabled = false;
   store.screensaverTimeout = 20;
-  store.screensaverBlank = false;
+  store.screensaverBlank = 0;
   snprintf(store.mdnsname, MDNS_LENGTH, "yoradio-%x", (unsigned int)getChipId());
   store.skipPlaylistUpDown = false;
   store.screensaverPlayingEnabled = false;
   store.screensaverPlayingTimeout = 20;
   store.screensaverPlayingBlank = false;
+  store.screensaverPlayingVu = false;
+  store.screensaverPlaying6E5C = false;
+  store.screensaver6E5CStyle = 0;
+  store.screensaver6E5CCycleMin = 5;
+  store.vuAgcPreset = 2;
+  store.vuSensitivity = 100;
+  store.usbHostMode = false;
+
+
+  
   store.abuff = VS1053_CS==255?7:10;
   store.telnet = true;
   store.watchdog = true;
-  store.timeSyncInterval = 60;    //min
-  store.timeSyncIntervalRTC = 24; //hour
-  store.weatherSyncInterval = 30; //min
- 								// ***** Added ****************************
+  store.timeSyncInterval = 60;
+  store.timeSyncIntervalRTC = 24;
+  store.weatherSyncInterval = 30;
+  strlcpy(store.autoStartTime, "", sizeof(store.autoStartTime));
+  strlcpy(store.autoStopTime, "", sizeof(store.autoStopTime));
+
   store.vufadespeed = 8;
+  store.screensaverVufadespeed = 8;
   #ifdef GRND_HEIGHT
     store.grndlevel = GRND_HEIGHT;
   #else
@@ -659,8 +1337,35 @@ void Config::setDefaults() {
     store.fadermin = 0;
     store.fadertimeout = 0;
   #endif
- 								// **************************************
-  eepromWrite(EEPROM_START, store);
+
+  store.autoTimerEnabled   = false;
+  store.autoTimerStation   = 0;
+  store.autoTimerVolume    = 12;
+  store.autoTimerLastStart = 0;
+  store.autoTimerLastStop  = 0;
+  store.autoTimerDays      = 0x7F;
+  store.autoTimerStopAlways = true;
+  store.autoTimerFadeOutSec = 10;
+  store.autoTimerSource     = 0;
+
+  store.muteBtDelay = MUTE_BT_DELAY;
+#if IR_PIN!=255
+  for (uint8_t i = 0; i < 18; i++) store.irActions[i] = i;
+  store.irActionsExtra[0] = IR_SD_PLAYLISTS;
+  store.irActionsExtra[1] = IR_SD_PREV;
+  store.irActionsExtra[2] = IR_SD_NEXT;
+  store.irActionsExtra[3] = IR_SEEK_BACK;
+  store.irActionsExtra[4] = IR_SEEK_FORWARD;
+  store.irActionsExtra[5] = IR_POWER;
+    memset(store.irValuesExtra, 0, sizeof(store.irValuesExtra));
+  store.irActionPause = IR_PAUSE;
+  store.irActionBtSource = IR_BT_SOURCE;
+#endif
+
+
+  // --- ВАЖНО: фиксируем дефолты в EEPROM ---
+  EEPROM.put(EEPROM_START, store);
+  EEPROM.commit();
 }
 
 void Config::setTimezone(int8_t tzh, int8_t tzm) {
@@ -673,7 +1378,7 @@ void Config::setTimezoneOffset(uint16_t tzo) {
 }
 
 uint16_t Config::getTimezoneOffset() {
-  return 0; // TODO
+  return 0;
 }
 
 void Config::setSnuffle(bool sn){
@@ -684,6 +1389,8 @@ void Config::setSnuffle(bool sn){
 #if IR_PIN!=255
 void Config::saveIR(){
   eepromWrite(EEPROM_START_IR, ircodes);
+  EEPROM.put(EEPROM_START, store);
+  EEPROM.commit();
 }
 #endif
 
@@ -710,12 +1417,16 @@ void Config::setSmartStart(uint8_t ss) {
   saveValue(&store.smartstart, ss);
 }
 
-void Config::setVuFadespeed(uint8_t vufs) { 					// *****************************************
-    saveValue(&store.vufadespeed, vufs); 
+void Config::setVuFadespeed(uint8_t vufs) {
+    saveValue(&store.vufadespeed, vufs);
 }
 
-void Config::setGRNDLevel(uint16_t grndl) { 					// *****************************************
-    saveValue(&store.grndlevel, grndl, true); 
+void Config::setScreensaverVuFadespeed(uint8_t vufs) {
+    saveValue(&store.screensaverVufadespeed, vufs);
+}
+
+void Config::setGRNDLevel(uint16_t grndl) {
+    saveValue(&store.grndlevel, grndl, true);
 }
 
 void Config::setBalance(int8_t balance) {
@@ -726,7 +1437,7 @@ void Config::setBalance(int8_t balance) {
 
 uint8_t Config::setLastStation(uint16_t val) {
   lastStation(val);
-  return store.lastStation;
+  return lastStation();
 }
 
 uint8_t Config::setCountStation(uint16_t val) {
@@ -773,22 +1484,64 @@ void Config::indexPlaylist() {
 }
 
 void Config::initPlaylist() {
-  //store.countStation = 0;
   if (!SPIFFS.exists(INDEX_PATH)) indexPlaylist();
-
-  /*if (SPIFFS.exists(INDEX_PATH)) {
-    File index = SPIFFS.open(INDEX_PATH, "r");
-    store.countStation = index.size() / 4;
-    index.close();
-    saveValue(&store.countStation, store.countStation, true, true);
-  }*/
 }
+
+const char* Config::realPlaylistPath() {
+  if (getMode() == PM_WEB) return PLAYLIST_PATH;
+  if (sdPlaylistSelectMode) return SD_PLAYLISTS_LIST;
+  snprintf(_realPlaylistPath, sizeof(_realPlaylistPath),
+           SD_PLAYLISTS_DIR "/pl_%u.csv", store.lastSdPlaylist);
+  return _realPlaylistPath;
+}
+
+// БЫЛО:
+const char* Config::realIndexPath() {
+  if (getMode() == PM_WEB) return INDEX_PATH;
+  if (sdPlaylistSelectMode) return SD_PLAYLISTS_INDEX;
+  snprintf(_realIndexPath, sizeof(_realIndexPath),
+           SD_PLAYLISTS_DIR "/pl_%u.idx", store.lastSdPlaylist);
+  return _realIndexPath;
+}
+
+uint16_t Config::sdPlaylistCount() {
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  return sdman.playlistCount();
+#else
+  return 0;
+#endif
+}
+
+bool Config::setSdPlaylist(uint8_t playlist) {
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  if (getMode() != PM_SDCARD || playlist >= sdPlaylistCount()) return false;
+  saveValue(&store.lastSdPlaylist, playlist);
+  saveValue(&store.lastSdStation, (uint16_t)1);
+  sdResumePos = 0;
+  sdPlaylistSelectMode = false;
+  if (playlistLength() > 0) loadStation(1);
+  return true;
+#else
+  (void)playlist;
+  return false;
+#endif
+}
+
+const char* Config::sdPlaylistTrackPath() {
+
+  snprintf(_realPlaylistPath, sizeof(_realPlaylistPath),
+           SD_PLAYLISTS_DIR "/pl_%u.csv", store.lastSdPlaylist);
+  return _realPlaylistPath;
+}
+
 uint16_t Config::playlistLength(){
   uint16_t out = 0;
-  if (SDPLFS()->exists(REAL_INDEX)) {
-    File index = SDPLFS()->open(REAL_INDEX, "r");
-    out = index.size() / 4;
-    index.close();
+  if (SDPLFS()->exists(realIndexPath())) {
+    File index = SDPLFS()->open(realIndexPath(), "r");
+    if (index) {
+      out = index.size() / sizeof(uint32_t);
+      index.close();
+    }
   }
   return out;
 }
@@ -802,17 +1555,27 @@ bool Config::loadStation(uint16_t ls) {
     station.ovol = 0;
     return false;
   }
-  if (ls > playlistLength()) {
+  if (ls == 0 || ls > cs) {
     ls = 1;
   }
-  File playlist = SDPLFS()->open(REAL_PLAYL, "r");
-  File index = SDPLFS()->open(REAL_INDEX, "r");
-  index.seek((ls - 1) * 4, SeekSet);
-  uint32_t pos;
-  index.readBytes((char *) &pos, 4);
+  File playlist = SDPLFS()->open(realPlaylistPath(), "r");
+  File index = SDPLFS()->open(realIndexPath(), "r");
+  if (!playlist || !index) {
+    if (playlist) playlist.close();
+    if (index) index.close();
+    return false;
+  }
+  uint32_t pos = 0;
+  if (!index.seek((ls - 1) * sizeof(uint32_t), SeekSet) ||
+      index.readBytes((char*)&pos, sizeof(pos)) != sizeof(pos) ||
+      !playlist.seek(pos, SeekSet)) {
+    index.close();
+    playlist.close();
+    return false;
+  }
   index.close();
-  playlist.seek(pos, SeekSet);
-  if (parseCSV(playlist.readStringUntil('\n').c_str(), tmpBuf, tmpBuf2, sOvol)) {
+  const bool loaded = parseCSV(playlist.readStringUntil('\n').c_str(), tmpBuf, tmpBuf2, sOvol);
+  if (loaded) {
     memset(station.url, 0, BUFLEN);
     memset(station.name, 0, BUFLEN);
     strncpy(station.name, tmpBuf, BUFLEN);
@@ -821,18 +1584,32 @@ bool Config::loadStation(uint16_t ls) {
     setLastStation(ls);
   }
   playlist.close();
-  return true;
+  return loaded;
 }
 
 char * Config::stationByNum(uint16_t num){
-  File playlist = SDPLFS()->open(REAL_PLAYL, "r");
-  File index = SDPLFS()->open(REAL_INDEX, "r");
-  index.seek((num - 1) * 4, SeekSet);
-  uint32_t pos;
+  if (num == 0 || num > playlistLength()) {
+    _stationBuf[0] = '\0';
+    return _stationBuf;
+  }
+  File playlist = SDPLFS()->open(realPlaylistPath(), "r");
+  File index = SDPLFS()->open(realIndexPath(), "r");
+  if (!playlist || !index) {
+    if (playlist) playlist.close();
+    if (index) index.close();
+    _stationBuf[0] = '\0';
+    return _stationBuf;
+  }
+  uint32_t pos = 0;
   memset(_stationBuf, 0, sizeof(_stationBuf));
-  index.readBytes((char *) &pos, 4);
+  if (!index.seek((num - 1) * sizeof(uint32_t), SeekSet) ||
+      index.readBytes((char*)&pos, sizeof(pos)) != sizeof(pos) ||
+      !playlist.seek(pos, SeekSet)) {
+    index.close();
+    playlist.close();
+    return _stationBuf;
+  }
   index.close();
-  playlist.seek(pos, SeekSet);
   strncpy(_stationBuf, playlist.readStringUntil('\t').c_str(), sizeof(_stationBuf));
   playlist.close();
   return _stationBuf;
@@ -926,7 +1703,6 @@ bool Config::parseWsCommand(const char* line, char* cmd, char* val, uint8_t cSiz
   if (tmpe == NULL) return false;
   memset(cmd, 0, cSize);
   strlcpy(cmd, line, tmpe - line + 1);
-  //if (strlen(tmpe + 1) == 0) return false;
   memset(val, 0, cSize);
   strlcpy(val, tmpe + 1, strlen(line) - strlen(cmd) + 1);
   return true;
@@ -1084,7 +1860,6 @@ void Config::bootInfo() {
   }
   BOOTLOG("chip:\t\tmodel: %s | rev: %d | id: %lu | cores: %d | psram: %lu", ESP.getChipModel(), ESP.getChipRevision(), chipId, ESP.getChipCores(), ESP.getPsramSize());
     #ifdef ARDUINO_ESP32S3_DEV
-//      BOOTLOG("display:\tmodel: %d, (CS-%d, DC-%d, RST-%d, SPI-%s)", DSP_MODEL, TFT_CS, TFT_DC, TFT_RST, DSP_SSPI?"SSPI, MOSI-35, SCLK-36":"FSPI, MOSI-11, SCLK-12");
       BOOTLOG("display:\tmodel: %d, (CS-%d, DC-%d, RST-%d, SPI-%s)", DSP_MODEL, TFT_CS, TFT_DC, TFT_RST,  "FSPI, MOSI-11, SCLK-12");
     #else
       BOOTLOG("display:\tmodel: %d, (CS-%d, DC-%d, RST-%d, SPI-%s)", DSP_MODEL, TFT_CS, TFT_DC, TFT_RST, DSP_HSPI?"HSPI":"VSPI, MOSI-11, SCLK-12");
@@ -1093,12 +1868,9 @@ void Config::bootInfo() {
     BOOTLOG("audio:\t\t%s (DOUT-%d, BCLK-%d, LRC-%d)\tVersion %s", "I2S", I2S_DOUT, I2S_BCLK, I2S_LRC, I2SVER);
   }else{
     #ifdef ARDUINO_ESP32S3_DEV
-//        BOOTLOG("audio:\t\t%s (CS-%d, DCS-%d, DREQ-%d, RST-%d, SPI-%s)  Version %s", "VS1053", VS1053_CS, VS1053_DCS, VS1053_DREQ, VS1053_RST, VS_SSPI?"SubSPI":"FSPI", I2SVER);
         BOOTLOG("audio:\t\t%s (CS-%d, DCS-%d, DREQ-%d, RST-%d, SPI-%s)  Version %s", "VS1053", VS1053_CS, VS1053_DCS, VS1053_DREQ, VS1053_RST, "FSPI", I2SVER);
-//        BOOTLOG("audio:\t\t%s (CS-%d, DCS-%d, DREQ-%d, RST-%d, SPI-%s, MOSI-%d, MISO-%d, SCK-%d)", "VS1053", VS1053_CS, VS1053_DCS, VS1053_DREQ, VS1053_RST, VS_SSPI?"SubSPI":"FSPI", mosi_pin, miso_pin, sclk_pin);
     #else
         BOOTLOG("audio:\t\t%s (CS-%d, DCS-%d, DREQ-%d, RST-%d, SPI-%s)  Version %s", "VS1053", VS1053_CS, VS1053_DCS, VS1053_DREQ, VS1053_RST, VS_HSPI?"HSPI":"VSPI", I2SVER);
-//        BOOTLOG("audio:\t\t%s (CS-%d, DCS-%d, DREQ-%d, RST-%d, SPI-%s, MOSI-%d, MISO-%d, SCK-%d)", "VS1053", VS1053_CS, VS1053_DCS, VS1053_DREQ, VS1053_RST, VS_HSPI?"HSPI":"VSPI", mosi_pin, miso_pin, sclk_pin);
     #endif
   }
   BOOTLOG("audioinfo:\t%s", store.audioinfo?"true":"false");
@@ -1115,4 +1887,3 @@ void Config::bootInfo() {
   BOOTLOG("battery:\t%s", (config.store.batteryon)?"ON":"OFF");
   BOOTLOG("------------------------------------------------");
 }
-

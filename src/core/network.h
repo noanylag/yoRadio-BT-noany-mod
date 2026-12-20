@@ -8,7 +8,7 @@ class MyNetwork {
   public:
     n_Status_e status;
     struct tm timeinfo;
-    bool lostPlaying = false, beginReconnect = false;
+    bool lostPlaying = false, lostScreensaver = false, beginReconnect = false;
   public:
     MyNetwork() {};
     void begin();

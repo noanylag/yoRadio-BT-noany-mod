@@ -22,17 +22,22 @@
 MyNetwork network;
 
 void MyNetwork::WiFiReconnected(WiFiEvent_t event, WiFiEventInfo_t info){
+  const bool keepScreensaver = config.isScreensaver ||
+      display.mode() == SCREENSAVER || display.mode() == SCREENBLANK;
   network.beginReconnect = false;
   player.lockOutput = false;
   delay(100);
-  display.putRequest(NEWMODE, PLAYER);
+  if (!keepScreensaver) display.putRequest(NEWMODE, PLAYER);
   if(config.getMode()==PM_SDCARD) {
     network.status=CONNECTED;
     display.putRequest(NEWIP, 0);
   }else{
-    display.putRequest(NEWMODE, PLAYER);
-    if (network.lostPlaying) player.sendCommand({PR_PLAY, config.lastStation()});
+    if (network.lostPlaying) {
+      player.sendCommand({PR_PLAY, config.lastStation(), !keepScreensaver});
+    }
   }
+  network.lostPlaying = false;
+  network.lostScreensaver = false;
   #ifdef MQTT_ROOT_TOPIC
     connectToMqtt();
   #endif
@@ -41,6 +46,8 @@ void MyNetwork::WiFiReconnected(WiFiEvent_t event, WiFiEventInfo_t info){
 void MyNetwork::WiFiLostConnection(WiFiEvent_t event, WiFiEventInfo_t info){
   if(!network.beginReconnect){
     Serial.printf("Lost connection, reconnecting to %s...\n", config.ssids[config.store.lastSSID-1].ssid);
+    network.lostScreensaver = config.isScreensaver ||
+        display.mode() == SCREENSAVER || display.mode() == SCREENBLANK;
     if(config.getMode()==PM_SDCARD) {
       network.status=SDREADY;
       display.putRequest(NEWIP, 0);

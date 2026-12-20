@@ -1,6 +1,12 @@
 #ifndef AUDIOHANDLERS_H
 #define AUDIOHANDLERS_H
 
+#include <Arduino.h>
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+#include "../bt/bt_bridge.h"
+#endif
+
+
 //=============================================//
 //              Audio handlers                 //
 //=============================================//
@@ -73,6 +79,19 @@ void audio_info(Audio::msg_t m) {
     // ----- Общая информация, формат, продолжительность SD-карты и т. д. -----
     case Audio::evt_info:
     {
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+      if (btBridge.isSource()) {
+        const char* srPtr = strstr(msg, "SampleRate=");
+        if (srPtr) {
+          uint32_t sr = (uint32_t)atoi(srPtr + 11);
+          static uint32_t s_lastBtSr = 0;
+          if (sr >= 8000 && sr <= 96000 && sr != s_lastBtSr) {
+            s_lastBtSr = sr;
+            btBridge.sendI2SFormat(sr, 32, 2);
+          }
+        }
+      }
+#endif
       // Распознавание формата
       if (strstr(msg, "MPEG-1 Layer III") != nullptr) config.setBitrateFormat(BF_MP3);
       else if (strstr(msg, "MP3") != nullptr) config.setBitrateFormat(BF_MP3);
@@ -370,18 +389,19 @@ void audio_id3data(const char *info) {
 }
 
 void audio_eof() {
+  const bool wakeDisplay = !config.isScreensaver;
   if (config.getMode() == PM_SDCARD) {
     config.sdResumePos = 0;
     telnet.printf("=== AUDIO EOF: SD -> player.next() ===\n");
-    player.next();
+    player.next(false);
   } else {
     player.sendCommand({PR_STOP, 0});
     if(!player.resumeAfterUrl) return;
     if (config.getMode()==PM_WEB){
-      player.sendCommand({PR_PLAY, config.lastStation()});
+      player.sendCommand({PR_PLAY, config.lastStation(), wakeDisplay});
     }else{
       player.setResumeFilePos(config.sdResumePos==0?0:config.sdResumePos-player.sd_min);
-      player.sendCommand({PR_PLAY, config.lastStation()});
+      player.sendCommand({PR_PLAY, config.lastStation(), wakeDisplay});
     }
   }
 }

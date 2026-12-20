@@ -18,12 +18,20 @@ class VuWidget;
 class NumWidget;
 class ClockWidget;
 class TextWidget;
+class BluetoothWidget;
+class AnalogVuWidget;
+class AnalogClockWidget;
     
 class Display {
   public:
     uint16_t currentPlItem;
     uint16_t numOfNextStation;
     displayMode_e _mode;
+    displayMode_e takeVolumeReturnMode() {
+      displayMode_e mode = _volumeReturnMode;
+      _volumeReturnMode = PLAYER;
+      return mode;
+    }
   public:
     Display() {};
     ~Display();
@@ -56,9 +64,13 @@ class Display {
     VuWidget *_vuwidget;
     NumWidget *_nums;
     ClockWidget *_clock;
+    BluetoothWidget *_btWidget = nullptr;
+    AnalogVuWidget *_analogVuWidget = nullptr;
+    AnalogClockWidget *_analogClockWidget = nullptr;
     Page *_boot;
     TextWidget *_bootstring, *_volip, *_voltxt, *_rssi, *_bitrate;
     bool _locked = false;
+    displayMode_e _volumeReturnMode = PLAYER;
     uint8_t _bootStep;
     void _time(bool redraw = false);
     void _apScreen();
@@ -86,6 +98,7 @@ class Display {
     uint16_t currentPlItem;
     uint16_t numOfNextStation;
     displayMode_e _mode;
+    displayMode_e takeVolumeReturnMode() { return PLAYER; }
   public:
     Display() {};
     displayMode_e mode() { return _mode; }

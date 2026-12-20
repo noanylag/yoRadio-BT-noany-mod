@@ -529,14 +529,14 @@ void Audio::begin(){
 //    VS1053_SPI_DATA  = SPISettings(4710400, MSBFIRST, SPI_MODE0);
 //    VS1053_SPI_DATA  = SPISettings(3300000, MSBFIRST, SPI_MODE0);
 
-// --- СТАЛО ---
-// Задаем множитель 4.5x + добавку на разгон (SC_MULT = 4.5x, SC_ADD = 2.0x)
-// Значение 0xC000 — это стандарт де-факто для FLAC в VS1053
+// --- пїЅпїЅпїЅпїЅпїЅ ---
+// пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ 4.5x + пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ (SC_MULT = 4.5x, SC_ADD = 2.0x)
+// пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ 0xC000 пїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ-пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ FLAC пїЅ VS1053
 //write_register(SCI_CLOCKF, 0xC000);
-write_register(SCI_CLOCKF, 0x6000); // старый добрый 6 << 12
-//write_register(SCI_CLOCKF, 0x8800); // 4.5x — стандарт для плагинов
-// Теперь, когда чип работает на частоте ~55 МГц, мы можем безопасно 
-// разогнать SPI шину данных до 6.7 МГц (или даже 8 МГц), чтобы данные пролетали пулей.
+write_register(SCI_CLOCKF, 0x6000); // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ 6 << 12
+//write_register(SCI_CLOCKF, 0x8800); // 4.5x пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
+// пїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ ~55 пїЅпїЅпїЅ, пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ 
+// пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ SPI пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ 6.7 пїЅпїЅпїЅ (пїЅпїЅпїЅ пїЅпїЅпїЅпїЅ 8 пїЅпїЅпїЅ), пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ.
 VS1053_SPI_DATA  = SPISettings(6700000, MSBFIRST, SPI_MODE0);
 
     write_register(SCI_MODE, _BV(SM_SDINEW) | _BV(SM_LINE1));
@@ -4860,7 +4860,7 @@ void Audio::playAudioData() {
                 m_pad.bytesToDecode = InBuff.readSpace();
                 if (m_pad.bytesToDecode >= InBuff.getMaxBlockSize()) { m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), m_pad.bytesToDecode); }
 //                if (m_pad.bytesToDecode >= 32) {
-//                   // Берем кусочек до 512 байт
+//                   // пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ 512 пїЅпїЅпїЅпїЅ
 //                   size_t bytesToSend = min((int32_t)m_pad.bytesToDecode, (int32_t)512);
 //                   m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), bytesToSend);
 //                }
@@ -4882,7 +4882,7 @@ void Audio::playAudioData() {
                 m_pad.bytesToDecode = InBuff.readSpace();
                 if (m_pad.bytesToDecode >= InBuff.getMaxBlockSize()) { m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), m_pad.bytesToDecode); }
 //                if (m_pad.bytesToDecode >= 32) {
-//                   // Берем кусочек до 512 байт
+//                   // пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ 512 пїЅпїЅпїЅпїЅ
 //                   size_t bytesToSend = min((int32_t)m_pad.bytesToDecode, (int32_t)512);
 //                   m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), bytesToSend);
 //                }
@@ -4890,7 +4890,7 @@ void Audio::playAudioData() {
         }
 
 //static uint32_t lastLogTime = 0;
-//if (millis() - lastLogTime > 1000) { // раз в секунду
+//if (millis() - lastLogTime > 1000) { // пїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ
 //    lastLogTime = millis();
 //    info(*this, evt_info, "InBuff free: {}, InBuff available data: {}, DREQ: {}", 
 //                   InBuff.writeSpace(), InBuff.readSpace(), digitalRead(dreq_pin));
@@ -5643,12 +5643,12 @@ size_t Audio::sendBytes(uint8_t* data, size_t len) {
 
     data_mode_on();
     
-    // Крутим цикл, пока есть данные и пока VS1053 готова их принимать (DREQ == HIGH)
+    // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅ VS1053 пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (DREQ == HIGH)
     while (len && digitalRead(dreq_pin) == HIGH) {
         
         chunk_length = len;
         if (len > vs1053_chunk_size) {
-            chunk_length = vs1053_chunk_size; // 32 байта
+            chunk_length = vs1053_chunk_size; // 32 пїЅпїЅпїЅпїЅпїЅ
         }
         
         spi_VS1053->writeBytes(data, chunk_length);
@@ -5660,8 +5660,8 @@ size_t Audio::sendBytes(uint8_t* data, size_t len) {
     
     data_mode_off();
     
-    // Возвращаем ТОЛЬКО то, что реально успели затолкнуть в чип.
-    // Если DREQ упал в LOW, мы просто выходим. Никаких vTaskDelay здесь!
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ, пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅ.
+    // пїЅпїЅпїЅпїЅ DREQ пїЅпїЅпїЅпїЅ пїЅ LOW, пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ. пїЅпїЅпїЅпїЅпїЅпїЅпїЅ vTaskDelay пїЅпїЅпїЅпїЅпїЅ!
     return bytesDecoded;
 }
 //##################################################################
@@ -6088,7 +6088,8 @@ void Audio::computeVUlevel() {
 //  if(!VS_PATCH_ENABLE) return;
   static uint8_t cc = 0;
   cc++;
-  if(!_vuInitalized || !config.store.vumeter || cc!=everyn) return;
+const bool screensaverVu = config.store.screensaverPlayingVu && config.isScreensaver && m_f_running;
+if(!_vuInitalized || (!config.store.vumeter && !screensaverVu) || cc!=everyn) return;
   if(cc==everyn) cc=0;
   int16_t reg = read_register(SCI_AICTRL3); 	 // returns the values in 1 dB resolution from 0 (lowest) 95 (highest)
   vuLeft = map((uint8_t)(reg & 0x00FF), 85, 95, 0, 255);
@@ -6101,7 +6102,7 @@ void Audio::computeVUlevel() {
 //uint16_t Audio::getVUlevel(uint16_t dimension){
 uint16_t Audio::getVUlevel(){
 //  if(!VS_PATCH_ENABLE) return 0;
-  if(!_vuInitalized || !config.store.vumeter || !m_f_running) return 0;
+  if(!_vuInitalized || (!config.store.vumeter && !(config.store.screensaverPlayingVu && config.isScreensaver)) || !m_f_running) return 0;
   computeVUlevel();
   uint8_t L = map(vuLeft, config.vuThreshold, 0, 0, 255);
   uint8_t R = map(vuRight, config.vuThreshold, 0, 0, 255);
@@ -6680,8 +6681,8 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
     // keep resumeFilePos within the audio data
 //    if (resumeFilePos < (int32_t)m_audioDataStart) resumeFilePos = m_audioDataStart;
 
-    // Проверяем: если это старт трека (нет явного запроса на перемотку в середину),
-    // то принудительно сбрасываем позицию в 0, чтобы прочитать файл с самого начала!
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ: пїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ),
+    // пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ 0, пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ!
     bool isStartOfTrack = (resumeFilePos <= (int32_t)m_audioDataStart);
     if (isStartOfTrack) {
 //        resumeFilePos = m_audioDataStart;
@@ -6698,7 +6699,7 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
 
     // ------- prepare InBuff ------
     m_f_allDataReceived = false;
-    audioFileSeek(resumeFilePos); // Теперь тут будет строго 0 при старте!
+    audioFileSeek(resumeFilePos); // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ 0 пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ!
     InBuff.reset();
     audioFileRead(InBuff.getWritePtr(), buffFillValue);
     InBuff.bytesWritten(buffFillValue);
@@ -6719,12 +6720,12 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
         return -1;
     };
 
-    // Если это старт файла, нам НЕ нужно искать синхрослова и резать буфер
+    // пїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ
     if (isStartOfTrack) {
-        offset = 0; // Ничего не отрезаем, оставляем весь файл как есть
+        offset = 0; // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅ
     }
     else {
-        // Логика выравнивания фреймов работает ТОЛЬКО при реальной перемотке
+        // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
         switch (m_codec) {
             case CODEC_M4A:   offset = m4a_correctResumeFilePos();  break;
             case CODEC_WAV:   offset = wav_correctResumeFilePos();  break;
@@ -6733,14 +6734,14 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
                 offset = flac_correctResumeFilePos();
 
 /* 
-            // Если это старт трека с самого начала
+            // пїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ
             if (resumeFilePos <= (int32_t)m_audioDataStart) {
-                // Сейчас в InBuff данные лежат с 0-го байта (весь мусор + аудио).
-                //  Строка `InBuff.bytesWasRead(offset)` ниже сдвинет указатель чтения 
-                //  вперед на 8288 байт, оставив в буфере только чистый FLAC-поток.
+                // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅ InBuff пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅ 0-пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ + пїЅпїЅпїЅпїЅпїЅ).
+                //  пїЅпїЅпїЅпїЅпїЅпїЅ `InBuff.bytesWasRead(offset)` пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ 
+                //  пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ 8288 пїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ FLAC-пїЅпїЅпїЅпїЅпїЅ.
                   
-                //  Мы можем аккуратно сделать шаг назад («отмотать» 4 байта) 
-                //  и записать туда "fLaC", переписав последние 4 байта мусора!
+                //  пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ 4 пїЅпїЅпїЅпїЅпїЅ) 
+                //  пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ "fLaC", пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ 4 пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ!
                 
                 if (offset >= 4) {
                     uint8_t* writePtr = InBuff.getReadPtr() + offset - 4;
@@ -6749,9 +6750,9 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
                     writePtr[2] = 0x61; // 'a'
                     writePtr[3] = 0xC3; // 'C'
                     
-                    // Уменьшаем offset на 4. 
-                    // Теперь bytesWasRead(offset) отступит на 4 байта меньше,
-                    // и отправка в VS1053 начнётся точнехонько с наших байт "fLaC"!
+                    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ offset пїЅпїЅ 4. 
+                    // пїЅпїЅпїЅпїЅпїЅпїЅ bytesWasRead(offset) пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ 4 пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ,
+                    // пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ VS1053 пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ "fLaC"!
                     offset -= 4; 
                 }
             }
@@ -6769,7 +6770,7 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
     m_decoder = false; // bool -> clear
 
     // --- leaf critical area ----------------------------------------------
-    InBuff.bytesWasRead(offset); // При старте тут 0, буфер не трогаем!
+    InBuff.bytesWasRead(offset); // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ 0, пїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ!
     m_f_lockInBuffer = false;
     xSemaphoreGive(mutex_audioTaskIsDecoding);
 
@@ -6979,12 +6980,12 @@ int32_t Audio::mp3_correctResumeFilePos() {
 
     if (av < InBuff.getMaxBlockSize()) return -1; // guard
 
-    // Создаем локальный объект декодера, передавая ему ссылку на текущий класс Audio
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ Audio
     MP3Decoder tempDecoder(*this);
 
     while (true) {
 //        steps = m_decoder->findSyncWord(pos, av);			// ?
-        // Вызываем метод через точку у созданного локального объекта
+        // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ
         steps = tempDecoder.findSyncWord(pos, av);
         if (steps == 0) break;
         if (steps == -1) return -1;
@@ -7328,7 +7329,7 @@ void Audio::audioTask() {
         vTaskDelay(1 / portTICK_PERIOD_MS); // periodically every x ms
 //        if (m_f_I2S_init) performAudioTask();
         if (m_decoder) performAudioTask();
-// Используем встроенный макрос, гарантирующий задержку в 1 тик
+// пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ 1 пїЅпїЅпїЅ
 //        vTaskDelay(pdMS_TO_TICKS(1));
 //        performAudioTask();
     }
@@ -7359,9 +7360,9 @@ void Audio::performAudioTask() {
 //    playAudioData();
 //    gain_ramp();
 
-    // Для FLAC (и для MP3 тоже будет полезно) крутим цикл отправки,
-    // пока в буфере InBuff есть данные и VS1053 готова их принимать (DREQ == 1)
-    // Ограничим цикл разумным пределом (например, 10 итераций), чтобы не вызвать сторожевой таймер (Watchdog)
+    // пїЅпїЅпїЅ FLAC (пїЅ пїЅпїЅпїЅ MP3 пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ) пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ,
+    // пїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅ InBuff пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅ VS1053 пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (DREQ == 1)
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ, 10 пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ), пїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ (Watchdog)
 //    uint8_t safety_counter = 0;
 //    while (InBuff.readSpace() > 0 && digitalRead(dreq_pin) && safety_counter < 10) {
 //        playAudioData();
@@ -7373,25 +7374,25 @@ void Audio::performAudioTask() {
     if (m_decoder) {
         xSemaphoreTake(mutex_audioTask, 0.3 * configTICK_RATE_HZ);
         
-        // АНАЛОГ ТОРМОЗА WOLLE: 
-        // Если аппаратный буфер VS1053 заполнен (DREQ == LOW), 
-        // таск просто спит по 20 мс, точно так же, как у Wolle для I2S.
-        // Это дает идеальный сброс WDT и освобождает процессор.
+        // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ WOLLE: 
+        // пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ VS1053 пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (DREQ == LOW), 
+        // пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅ 20 пїЅпїЅ, пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅ, пїЅпїЅпїЅ пїЅ Wolle пїЅпїЅпїЅ I2S.
+        // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ WDT пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ.
         while (digitalRead(dreq_pin) == LOW) {
             vTaskDelay(20 / portTICK_PERIOD_MS);
-            // Здесь нам не нужен playChunk(), так как VS1053 играет сама!
+            // пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ playChunk(), пїЅпїЅпїЅ пїЅпїЅпїЅ VS1053 пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ!
         } 
         
-        // Как только DREQ стал HIGH (освободилось место минимум на 32 байта) —
-        // вызываем playAudioData(), чтобы подкинуть новую порцию данных.
+        // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ DREQ пїЅпїЅпїЅпїЅ HIGH (пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ 32 пїЅпїЅпїЅпїЅпїЅ) пїЅ
+        // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ playAudioData(), пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ.
         playAudioData();
         
         xSemaphoreGive(mutex_audioTask);
-        // gain_ramp(); // если используешь плавность громкости
+        // gain_ramp(); // пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
         return;
         
     } else {
-        // Логика простоя (VU-метр)
+        // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ (VU-пїЅпїЅпїЅпїЅ)
         computeVUlevel(); 
         // gain_ramp();
         vTaskDelay(20);

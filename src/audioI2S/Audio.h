@@ -160,7 +160,10 @@ class Audio {
     bool             setAudioPlayTime(uint16_t sec);
     bool             setTimeOffset(int sec);
     bool             setPinout(uint8_t BCLK, uint8_t LRC, uint8_t DOUT, int8_t MCLK = I2S_GPIO_UNUSED);
+    void             suspendI2S(uint8_t BCLK, uint8_t LRC, uint8_t DOUT);
+    void             resumeI2S(uint8_t BCLK, uint8_t LRC, uint8_t DOUT, int8_t MCLK = I2S_GPIO_UNUSED);
     bool             pauseResume();
+
     bool             isRunning() { return m_f_running; }
     void             loop();
     uint32_t         stopSong();
@@ -292,6 +295,7 @@ class Audio {
     uint32_t               ogg_correctResumeFilePos();
     int32_t                flac_correctResumeFilePos();
     int32_t                mp3_correctResumeFilePos();
+    int32_t                aac_correctResumeFilePos();
     int32_t                wav_correctResumeFilePos();
     uint8_t                determineCodec(uint8_t presumed_codec);
     bool                   get_info();

@@ -445,8 +445,8 @@ uint8_t Nextion::_fillPlMenu(int from, uint8_t count) {
   if (config.playlistLength() == 0) {
     return 0;
   }
-  File playlist = config.SDPLFS()->open(REAL_PLAYL, "r");
-  File index = config.SDPLFS()->open(REAL_INDEX, "r");
+  File playlist = config.SDPLFS()->open(config.realPlaylistPath(), "r");
+  File index = config.SDPLFS()->open(config.realIndexPath(), "r");
   while (true) {
     if (ls < 1) {
       ls++;

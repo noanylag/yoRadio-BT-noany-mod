@@ -36,6 +36,11 @@
   #define PSFBUFFER
   #include "displayST7789.h"
 
+#elif DSP_MODEL==DSP_NV3007_142
+  #define TIME_SIZE           35
+  #define PSFBUFFER
+  #include "displayNV3007.h"
+
 #elif DSP_MODEL==DSP_SH1106 || DSP_MODEL==DSP_SH1107    // https://k210.org/images/content/uploads/yoradio/SH1106.jpg
   #define TIME_SIZE           2
   #define DSP_OLED

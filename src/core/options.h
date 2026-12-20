@@ -55,6 +55,7 @@ The connection tables are located here https://github.com/e2002/yoradio#connecti
 #define DSP_2002        26    // 20x2           https://aliexpress.com/item/32812259852.html
 #define DSP_2002I2C     27    // 20x2           https://aliexpress.com/item/32812259852.html
 #define DSP_ST7789_170  28    // 320x170  1.9'  https://aliexpress.com/item/1005008723378017.html
+#define DSP_NV3007_142  29    // 428x142  2.79' NV3007
 #define DSP_CUSTOM      101   // your display
 
 #ifndef DSP_MODEL
@@ -141,6 +142,9 @@ The connection tables are located here https://github.com/e2002/yoradio#connecti
 #endif
 #if SDC_CS!=255
   #define USE_SD
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(ARDUINO_ESP32S3_DEV)
+  #define USE_USB_HOST
 #endif
 /*        ENCODER                 */
 #ifndef ENC_BTNL
@@ -301,6 +305,45 @@ The connection tables are located here https://github.com/e2002/yoradio#connecti
 #ifndef MUTE_LOCK
   #define MUTE_LOCK      false  // for vs1053 Shield rev2 - lock MUTE_PIN to !MUTE_VAL
 #endif
+#ifndef MUTE_BT_DELAY
+  #define MUTE_BT_DELAY  0      // Delay before switching MUTE_PIN on entering Bluetooth, seconds (0-60)
+#endif
+#ifndef POWER_PIN
+  #define POWER_PIN 255
+#endif
+#ifndef POWER_ACTIVE_LEVEL
+  #define POWER_ACTIVE_LEVEL HIGH
+#endif
+#ifndef POWER_DEFAULT_ON
+  #define POWER_DEFAULT_ON false
+#endif
+#ifndef POWER_BUTTON_PIN
+  #define POWER_BUTTON_PIN 255
+#endif
+#ifndef POWER_BUTTON_ACTIVE_LOW
+  #define POWER_BUTTON_ACTIVE_LOW true
+#endif
+#ifndef POWER_BUTTON_PULLUP
+  #define POWER_BUTTON_PULLUP true
+#endif
+#if POWER_BUTTON_PIN != 255 && POWER_PIN == 255
+  #error "POWER_PIN must be configured when POWER_BUTTON_PIN is enabled"
+#endif
+#if POWER_PIN != 255 && POWER_PIN == MUTE_PIN
+  #error "POWER_PIN and MUTE_PIN must use different GPIOs"
+#endif
+#if POWER_BUTTON_PIN != 255 && POWER_BUTTON_PIN == POWER_PIN
+  #error "POWER_BUTTON_PIN and POWER_PIN must use different GPIOs"
+#endif
+#ifndef BLUETOOTH_ACTIVITY_MODE
+  #define BLUETOOTH_ACTIVITY_MODE 1
+#endif
+#if BLUETOOTH_ACTIVITY_MODE < 1 || BLUETOOTH_ACTIVITY_MODE > 2
+  #error "BLUETOOTH_ACTIVITY_MODE must be 1 or 2"
+#endif
+#if MUTE_BT_DELAY < 0 || MUTE_BT_DELAY > 60
+  #error "MUTE_BT_DELAY must be between 0 and 60 seconds"
+#endif
 #ifndef BRIGHTNESS_PIN
   #define BRIGHTNESS_PIN 255   // BRIGHTNESS Pin
 #endif
@@ -354,6 +397,9 @@ The connection tables are located here https://github.com/e2002/yoradio#connecti
 #endif
 #ifndef SD_MAX_LEVELS
   #define SD_MAX_LEVELS      3      //  search depth for files on the SD card
+#endif
+#ifndef SD_SEEK_STEP_SECONDS
+  #define SD_SEEK_STEP_SECONDS 10
 #endif
 /*
 *** ST7735 display submodel ***
@@ -550,10 +596,10 @@ The connection tables are located here https://github.com/e2002/yoradio#connecti
     #endif
   #endif
   #ifndef R1
-    #define R1 50		// Номинал резистора на плюс (+)
+    #define R1 50		// пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅ (+)
   #endif
   #ifndef R2
-    #define R2 100		// Номинал резистора на плюс (-)
+    #define R2 100		// пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅ (-)
   #endif
 
 #ifndef BOOMBOX_STYLE

@@ -95,7 +95,11 @@ class NetServer {
   public:
     import_e importRequest;
     bool resumePlay;
-    char chunkedPathBuffer[40];
+    volatile bool sdReindexPending = false;
+    volatile bool sdReindexRunning = false;
+    volatile uint8_t sdReindexClientId = 0;
+        char chunkedPathBuffer[BUFLEN];
+
     char nsBuf[BUFLEN], nsBuf2[BUFLEN];
   public:
     NetServer() {};

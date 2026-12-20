@@ -12,25 +12,27 @@
 #include "controls.h"
 #include "commandhandler.h"
 #include "timekeeper.h"
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+#include "../bt/bt_bridge.h"
+#endif
 #include "../displays/dspcore.h"
 #include "../displays/widgets/widgetsconfig.h" //BitrateFormat
+
 
 #if DSP_MODEL==DSP_DUMMY
 #define DUMMYDISPLAY
 #endif
 
-#ifdef USE_SD
+#if defined(USE_SD) || defined(USE_USB_HOST)
 #include "sdmanager.h"
 #endif
 #ifndef MIN_MALLOC
 #define MIN_MALLOC 24112
 #endif
 #ifndef NSQ_SEND_DELAY
-  //#define NSQ_SEND_DELAY       portMAX_DELAY
   #define NSQ_SEND_DELAY       pdMS_TO_TICKS(300)
 #endif
 #ifndef NS_QUEUE_TICKS
-  //#define NS_QUEUE_TICKS pdMS_TO_TICKS(2)
   #define NS_QUEUE_TICKS 0
 #endif
 
@@ -40,9 +42,9 @@
 #define DBGVB( ... )
 #endif
 
-extern void updateFaderState(); 			// For Plugin BacklightDown
+extern void updateFaderState();
 
-//#define CORS_DEBUG //Enable CORS policy: 'Access-Control-Allow-Origin' (for testing)
+//#define CORS_DEBUG
 
 NetServer netserver;
 
@@ -56,11 +58,9 @@ void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventTyp
 
 bool  shouldReboot  = false;
 #ifdef MQTT_ROOT_TOPIC
-//Ticker mqttplaylistticker;
 bool  mqttplaylistblock = false;
 void mqttplaylistSend() {
   mqttplaylistblock = true;
-//  mqttplaylistticker.detach();
   mqttPublishPlaylist();
   mqttplaylistblock = false;
 }
@@ -70,6 +70,487 @@ char* updateError() {
   sprintf(netserver.nsBuf, "Update failed with error (%d)<br /> %s", (int)Update.getError(), Update.errorString());
   return netserver.nsBuf;
 }
+#if defined(USE_SD) || defined(USE_USB_HOST)
+
+static bool ensureStorageMounted() {
+  if (netserver.sdReindexRunning) {
+    return false;
+  }
+  if (!sdman.ready) {
+    sdman.start(2);
+  }
+  return sdman.ready;
+}
+
+static void stopSdPlaybackIfActive() {
+  if (config.getMode() == PM_SDCARD && (player.isRunning() || player.isPaused())) {
+    player.sendCommand({PR_STOP, 0});
+    vTaskDelay(pdMS_TO_TICKS(150));
+  }
+}
+
+static void reindexSDTask(void *parameter) {
+  NetServer *server = static_cast<NetServer*>(parameter);
+  const uint8_t clientId = server->sdReindexClientId;
+  const bool resumePlayback =
+      player.status() == PLAYING && !player.isPaused();
+
+  stopSdPlaybackIfActive();
+  const bool indexed = (sdman.ready || sdman.start(2)) &&
+                       config.getMode() == PM_SDCARD &&
+                       config.initSDPlaylist(true);
+  if (indexed) {
+    config.initPlaylistMode();
+    if (resumePlayback && config.playlistLength() > 0) {
+      player.sendCommand({PR_PLAY, config.lastStation()});
+    }
+    if (display.mode() == STATIONS) {
+      display.currentPlItem = 1;
+      display.resetQueue();
+      display.putRequest(DRAWPLAYLIST, 1);
+    }
+    server->requestOnChange(GETINDEX, clientId);
+    if (clientId > 0) {
+      websocket.text(clientId, "{\"sdreindex\":1}");
+    } else {
+      websocket.textAll("{\"sdreindex\":1}");
+    }
+  } else if (clientId > 0) {
+    websocket.text(clientId, "{\"sderror\":\"reindex\"}");
+  } else {
+    websocket.textAll("{\"sderror\":\"reindex\"}");
+  }
+
+  server->sdReindexPending = false;
+  server->sdReindexRunning = false;
+  vTaskDelete(NULL);
+}
+
+static String jsonEscape(const String& s) {
+  String out;
+  out.reserve(s.length() + 8);
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '\"') out += "\\\"";
+    else if (c == '\\') out += "\\\\";
+    else if (c == '\b') out += "\\b";
+    else if (c == '\f') out += "\\f";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else out += c;
+  }
+  return out;
+}
+struct FsUploadCtx {
+  uint8_t* buf;
+  size_t   bufCap;
+  size_t   bufUsed;
+  size_t   writtenBytes;
+  size_t   expectedSize;
+  bool     error;
+};
+
+static bool fsFlushUploadBuf(File& f, FsUploadCtx* ctx) {
+  if (!ctx || ctx->bufUsed == 0) return true;
+  if (!f) { ctx->error = true; return false; }
+  size_t off = 0;
+  uint8_t retries = 0;
+  while (off < ctx->bufUsed) {
+    size_t w = f.write(ctx->buf + off, ctx->bufUsed - off);
+    if (w > 0) {
+      off += w;
+      ctx->writtenBytes += w;
+      retries = 0;
+    } else {
+      if (++retries > 20) {
+        ctx->error = true;
+        return false;
+      }
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  ctx->bufUsed = 0;
+  return true;
+}
+
+static const char files_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>yoRadio File Manager</title>
+<style>
+  :root {
+    --bg: #121417; --card: #1b1f24; --border: #2d333b; --text: #e6edf3;
+    --muted: #8b949e; --accent: #2f81f7; --accent-hover: #388bfd;
+    --danger: #da3633; --success: #238636; --success-bg: rgba(35, 134, 54, 0.18);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background: var(--bg); color: var(--text); padding: 16px; max-width: 960px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+  h1 { font-size: 1.25rem; font-weight: 600; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  button, .btn {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.875rem;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: 0.15s;
+  }
+  button:hover, .btn:hover { border-color: var(--muted); background: #22272e; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: var(--accent-hover); }
+  button.success { background: var(--success); border-color: var(--success); color: #fff; }
+  button.danger { color: #ff7b72; }
+  button.danger:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
+  .path-bar {
+    background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 12px; margin-bottom: 12px; font-family: monospace; font-size: 0.9rem;
+    display: flex; justify-content: space-between; align-items: center; overflow-x: auto;
+  }
+  .dropzone {
+    background: #161a20; border: 2px dashed #3d444d; border-radius: 10px;
+    padding: 26px 16px; text-align: center; color: var(--muted);
+    margin-bottom: 14px; transition: 0.2s; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .dropzone-icon { font-size: 2rem; line-height: 1; }
+  .dropzone-title { font-size: 0.95rem; font-weight: 500; color: var(--text); }
+  .dropzone-sub { font-size: 0.8rem; color: var(--muted); }
+  .dropzone:hover { border-color: var(--muted); background: #1a1f26; }
+  .dropzone.dragover { border-color: var(--accent); background: rgba(47, 129, 247, 0.12); }
+  .progress-wrap {
+    display: none; background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;
+  }
+  .progress-wrap.active { display: block; }
+  .progress-info { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 8px; }
+  .progress-track { width: 100%; height: 10px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), #58a6ff); transition: width 0.12s ease; }
+  .banner {
+    display: none; padding: 12px 14px; border-radius: 8px; margin-bottom: 14px;
+    font-size: 0.9rem; font-weight: 500; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .banner.show { display: flex; }
+  .banner.ok { background: var(--success-bg); border: 1px solid var(--success); color: #3fb950; }
+  .banner.err { background: rgba(218, 54, 51, 0.18); border: 1px solid var(--danger); color: #ff7b72; }
+  .banner button { padding: 2px 8px; font-size: 0.8rem; background: transparent; border-color: currentColor; color: inherit; }
+  .file-list { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .row {
+    display: grid; grid-template-columns: 1fr 90px 135px; align-items: center;
+    padding: 10px 12px; border-bottom: 1px solid var(--border); gap: 8px;
+  }
+  .row:last-child { border-bottom: none; }
+  .row.header { background: #16191d; font-weight: 600; font-size: 0.8rem; color: var(--muted); text-transform: uppercase; }
+  .name { display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name a { color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
+  .name a:hover { color: var(--accent); text-decoration: underline; }
+  .size { font-size: 0.85rem; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .actions { display: flex; justify-content: flex-end; gap: 6px; }
+  .actions button { padding: 4px 8px; font-size: 0.8rem; }
+  #status { margin-top: 10px; font-size: 0.85rem; color: var(--muted); min-height: 20px; }
+  .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 100; padding: 16px; align-items: center; justify-content: center; }
+  .modal.open { display: flex; }
+  .modal-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; width: 100%; max-width: 800px; display: flex; flex-direction: column; max-height: 90vh; }
+  .modal-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .modal-body { padding: 12px 16px; flex: 1; display: flex; flex-direction: column; }
+  textarea {
+    width: 100%; height: 55vh; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 10px; font-family: monospace; font-size: 0.9rem; resize: vertical;
+  }
+  .modal-foot { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+  @media (max-width: 600px) {
+    .row { grid-template-columns: 1fr 70px 110px; padding: 8px; }
+    .actions button { padding: 4px 6px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>📁 yoRadio Storage</h1>
+  <div style="display:flex; flex-wrap:wrap; gap:8px;">
+    <button class="success" onclick="reindexPlaylists()">🔄 Reindex Playlists</button>
+    <a class="btn" href="/settings.html">⚙️ Settings</a>
+    <a class="btn primary" href="/">📻 Player</a>
+  </div>
+</header>
+<div class="toolbar">
+  <button onclick="goRoot()">🏠 Root</button>
+  <button onclick="goUp()">⬆️ Up</button>
+  <button onclick="createFolder()">➕ New Folder</button>
+  <button onclick="createNewFile()">📝 New File</button>
+  <button class="primary" onclick="document.getElementById('fileInput').click()">📤 Select Files</button>
+  <input type="file" id="fileInput" multiple style="display:none" onchange="uploadFiles(this.files)">
+</div>
+<div class="path-bar">
+  <span id="currentPath">/</span>
+  <span id="itemCount" style="color:var(--muted); font-size:0.8rem;"></span>
+</div>
+<div class="dropzone" id="dropzone" onclick="document.getElementById('fileInput').click()">
+  <div class="dropzone-icon">📥</div>
+  <div class="dropzone-title">Окно загрузки: перетащите файлы сюда</div>
+  <div class="dropzone-sub">или нажмите на это окно, чтобы выбрать файлы с устройства</div>
+</div>
+<div class="progress-wrap" id="progressWrap">
+  <div class="progress-info">
+    <span id="progressLabel">Загрузка...</span>
+    <span id="progressPct">0%</span>
+  </div>
+  <div class="progress-track">
+    <div class="progress-fill" id="progressFill"></div>
+  </div>
+</div>
+<div class="banner" id="banner">
+  <span id="bannerText"></span>
+  <button onclick="hideBanner()">✕</button>
+</div>
+<div class="file-list">
+  <div class="row header">
+    <div>Имя</div>
+    <div style="text-align:right">Размер</div>
+    <div style="text-align:right">Действия</div>
+  </div>
+  <div id="listBody"></div>
+</div>
+<div id="status"></div>
+<div class="modal" id="editorModal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <strong id="editorTitle">Редактор</strong>
+      <button onclick="closeEditor()">✕</button>
+    </div>
+    <div class="modal-body">
+      <textarea id="editorArea" spellcheck="false"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button onclick="closeEditor()">Отмена</button>
+      <button class="primary" onclick="saveEditor()">💾 Сохранить</button>
+    </div>
+  </div>
+</div>
+<script>
+let currentDir = '/';
+let editingPath = '';
+let bannerTimer = null;
+
+function setStatus(msg, isErr = false) {
+  const el = document.getElementById('status');
+  el.style.color = isErr ? '#ff7b72' : '#8b949e';
+  el.textContent = msg;
+}
+function showBanner(msg, isErr = false) {
+  const b = document.getElementById('banner');
+  b.className = 'banner show ' + (isErr ? 'err' : 'ok');
+  document.getElementById('bannerText').textContent = (isErr ? '❌ ' : '✅ ') + msg;
+  if (bannerTimer) clearTimeout(bannerTimer);
+  if (!isErr) bannerTimer = setTimeout(hideBanner, 6000);
+}
+function hideBanner() { document.getElementById('banner').classList.remove('show'); }
+function formatSize(bytes) {
+  if (bytes < 1000) return bytes + ' B';
+  if (bytes < 1000000) return (bytes / 1000).toFixed(1) + ' KB';
+  return (bytes / 1000000).toFixed(2) + ' MB';
+}
+
+
+function isEditable(name) { return /\.(txt|csv|m3u|m3u8|json|cfg|ini|log)$/i.test(name); }
+function joinPath(dir, name) { return (dir === '/' ? '' : dir) + '/' + name; }
+async function loadDir(dir = '/') {
+  if (!dir.startsWith('/')) dir = '/' + dir;
+  if (dir.length > 1 && dir.endsWith('/')) dir = dir.slice(0, -1);
+  setStatus('Загрузка списка...');
+  try {
+    const res = await fetch('/api/fs/list?dir=' + encodeURIComponent(dir));
+    if (!res.ok) throw new Error(await res.text());
+    const items = await res.json();
+    currentDir = dir;
+    document.getElementById('currentPath').textContent = currentDir;
+    document.getElementById('itemCount').textContent = items.length + ' элем.';
+    items.sort((a, b) => (a.dir !== b.dir) ? (b.dir - a.dir) : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+    const body = document.getElementById('listBody');
+    body.innerHTML = '';
+    if (items.length === 0) {
+      body.innerHTML = '<div style="padding:16px; text-align:center; color:var(--muted);">Папка пуста</div>';
+    } else {
+      items.forEach(item => {
+        const fullPath = joinPath(currentDir, item.name);
+        const row = document.createElement('div');
+        row.className = 'row';
+
+        const nameDiv = document.createElement('div');
+        nameDiv.className = 'name';
+        const link = document.createElement('a');
+        link.textContent = item.name;
+        if (item.dir) {
+          link.href = '#';
+          link.onclick = (e) => { e.preventDefault(); loadDir(fullPath); };
+          nameDiv.innerHTML = '<span>📁</span>';
+        } else {
+          link.href = '/api/fs/download?path=' + encodeURIComponent(fullPath);
+          link.download = item.name;
+          nameDiv.innerHTML = '<span>📄</span>';
+        }
+        nameDiv.appendChild(link);
+
+        const sizeDiv = document.createElement('div');
+        sizeDiv.className = 'size';
+        sizeDiv.textContent = item.dir ? 'DIR' : formatSize(item.size);
+
+        const actDiv = document.createElement('div');
+        actDiv.className = 'actions';
+        if (!item.dir && isEditable(item.name)) {
+          const editBtn = document.createElement('button');
+          editBtn.textContent = '✏️';
+          editBtn.onclick = () => openEditor(fullPath);
+          actDiv.appendChild(editBtn);
+        }
+        if (!item.dir) {
+          const dlBtn = document.createElement('button');
+          dlBtn.textContent = '⬇️';
+          dlBtn.onclick = () => window.location.href = '/api/fs/download?path=' + encodeURIComponent(fullPath);
+          actDiv.appendChild(dlBtn);
+        }
+        const delBtn = document.createElement('button');
+        delBtn.className = 'danger';
+        delBtn.textContent = '🗑️';
+        delBtn.onclick = () => deleteItem(fullPath, item.dir);
+        actDiv.appendChild(delBtn);
+
+        row.append(nameDiv, sizeDiv, actDiv);
+        body.appendChild(row);
+      });
+    }
+    setStatus('Готово');
+  } catch (e) {
+    setStatus('Ошибка: ' + e.message, true);
+  }
+}
+
+function goRoot() { loadDir('/'); }
+function goUp() {
+  if (currentDir === '/') return;
+  const idx = currentDir.lastIndexOf('/');
+  loadDir(idx <= 0 ? '/' : currentDir.slice(0, idx));
+}
+
+async function createFolder() {
+  const name = prompt('Имя новой папки:');
+  if (!name || !name.trim()) return;
+  const res = await fetch('/api/fs/mkdir?path=' + encodeURIComponent(joinPath(currentDir, name.trim())), { method: 'POST' });
+  if (res.ok) loadDir(currentDir);
+  else showBanner('Ошибка создания папки: ' + await res.text(), true);
+}
+
+async function deleteItem(path, isDir) {
+  if (!confirm(`Удалить ${isDir ? 'папку' : 'файл'} "${path}"?`)) return;
+  const res = await fetch(`/api/fs/delete?path=${encodeURIComponent(path)}&dir=${isDir ? 1 : 0}`, { method: 'POST' });
+  if (res.ok) loadDir(currentDir);
+  else showBanner('Ошибка удаления (папка должна быть пустой): ' + await res.text(), true);
+}
+
+function uploadSingleFile(file, dir, index, total) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    const pWrap = document.getElementById('progressWrap');
+    const pLabel = document.getElementById('progressLabel');
+    const pPct = document.getElementById('progressPct');
+    const pFill = document.getElementById('progressFill');
+    const fileSize = file.size;
+
+    pWrap.classList.add('active');
+    pLabel.textContent = `Файл ${index + 1} из ${total}: ${file.name}`;
+    pPct.textContent = `0% (0 B / ${formatSize(fileSize)})`;
+    pFill.style.width = '0%';
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        const ratio = Math.min(1, e.loaded / e.total);
+        const pct = Math.round(ratio * 100);
+        const sentBytes = Math.round(ratio * fileSize);
+        pFill.style.width = pct + '%';
+        pPct.textContent = `${pct}% (${formatSize(sentBytes)} / ${formatSize(fileSize)})`;
+      }
+    };
+        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve() : reject(new Error(xhr.responseText || `HTTP ${xhr.status}`));
+    xhr.onerror = () => reject(new Error('Сетевая ошибка'));
+    xhr.open('POST', `/api/fs/upload?dir=${encodeURIComponent(dir)}&size=${file.size}`);
+    xhr.send(fd);
+  });
+}
+
+async function uploadFiles(files) {
+
+  if (!files || !files.length) return;
+  hideBanner();
+  const total = files.length;
+  try {
+    for (let i = 0; i < total; i++) {
+      setStatus(`Загрузка (${i + 1}/${total}): ${files[i].name}...`);
+      await uploadSingleFile(files[i], currentDir, i, total);
+    }
+    document.getElementById('progressWrap').classList.remove('active');
+    document.getElementById('fileInput').value = '';
+    showBanner(total === 1 ? `Файл "${files[0].name}" успешно загружен!` : `Загрузка завершена! Файлов: ${total}`);
+    loadDir(currentDir);
+  } catch (e) {
+    document.getElementById('progressWrap').classList.remove('active');
+    document.getElementById('fileInput').value = '';
+    showBanner(`Ошибка загрузки: ${e.message}`, true);
+  }
+}
+
+async function openEditor(path) {
+  const res = await fetch('/api/fs/download?path=' + encodeURIComponent(path) + '&_=' + Date.now());
+  if (!res.ok) return showBanner('Не удалось открыть файл', true);
+  editingPath = path;
+  document.getElementById('editorTitle').textContent = path;
+  document.getElementById('editorArea').value = await res.text();
+  document.getElementById('editorModal').classList.add('open');
+}
+
+function createNewFile() {
+  const name = prompt('Имя нового файла (например, playlist.m3u):');
+  if (!name || !name.trim()) return;
+  editingPath = joinPath(currentDir, name.trim());
+  document.getElementById('editorTitle').textContent = editingPath + ' (новый)';
+  document.getElementById('editorArea').value = '';
+  document.getElementById('editorModal').classList.add('open');
+}
+
+function closeEditor() { document.getElementById('editorModal').classList.remove('open'); }
+
+async function saveEditor() {
+  const idx = editingPath.lastIndexOf('/');
+  const dir = idx <= 0 ? '/' : editingPath.slice(0, idx);
+  const name = editingPath.slice(idx + 1);
+  const fd = new FormData();
+  fd.append('file', new Blob([document.getElementById('editorArea').value], { type: 'text/plain;charset=utf-8' }), name);
+  const res = await fetch('/api/fs/upload?dir=' + encodeURIComponent(dir), { method: 'POST', body: fd });
+  if (res.ok) { closeEditor(); showBanner(`Файл "${name}" сохранён!`); loadDir(currentDir); }
+  else showBanner('Ошибка сохранения: ' + await res.text(), true);
+}
+
+async function reindexPlaylists() {
+  setStatus('Переиндексация плейлистов...');
+  const res = await fetch('/api/fs/reindex', { method: 'POST' });
+  if (res.ok) showBanner('Плейлисты успешно переиндексированы!');
+  else showBanner('Ошибка переиндексации: ' + await res.text(), true);
+}
+
+const dz = document.getElementById('dropzone');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('dragover'); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+loadDir('/');
+</script>
+</body>
+</html>
+)rawliteral";
+
+#endif
 
 bool NetServer::begin(bool quiet) {
   if(network.status==SDREADY) return true;
@@ -83,6 +564,184 @@ bool NetServer::begin(bool quiet) {
   webserver.on("/", HTTP_ANY, handleIndex);
   webserver.onNotFound(handleNotFound);
   webserver.onFileUpload(handleUpload);
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  webserver.on("/files", HTTP_GET, [](AsyncWebServerRequest *request) {
+    request->send_P(200, "text/html; charset=utf-8", files_html);
+  });
+
+  webserver.on("/api/fs/list", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (!ensureStorageMounted()) { request->send(503, "text/plain", "Storage busy or not ready"); return; }
+    String dir = request->hasParam("dir") ? request->getParam("dir")->value() : "/";
+    if (!dir.startsWith("/")) dir = "/" + dir;
+    if (dir.length() > 1 && dir.endsWith("/")) dir.remove(dir.length() - 1);
+
+    File root = sdman.open(dir.c_str());
+    if (!root || !root.isDirectory()) {
+      if (root) root.close();
+      request->send(404, "text/plain", "Directory not found");
+      return;
+    }
+
+    String json = "[";
+    bool first = true;
+    File entry = root.openNextFile();
+    while (entry) {
+      String name = String(entry.name());
+      int slash = name.lastIndexOf('/');
+      if (slash >= 0) name = name.substring(slash + 1);
+      if (name.length() > 0 && !name.startsWith(".")) {
+        if (!first) json += ",";
+        first = false;
+        json += "{\"name\":\"" + jsonEscape(name) + "\",\"dir\":" + String(entry.isDirectory() ? "true" : "false") + ",\"size\":" + String(entry.isDirectory() ? 0 : entry.size()) + "}";
+      }
+      entry.close();
+      entry = root.openNextFile();
+    }
+    root.close();
+    json += "]";
+    request->send(200, "application/json; charset=utf-8", json);
+  });
+
+  webserver.on("/api/fs/mkdir", HTTP_POST, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("path")) { request->send(400, "text/plain", "Missing path"); return; }
+    if (!ensureStorageMounted()) { request->send(503, "text/plain", "Storage busy or not ready"); return; }
+    stopSdPlaybackIfActive();
+    String path = request->getParam("path")->value();
+    if (!path.startsWith("/")) path = "/" + path;
+    bool ok = sdman.mkdir(path.c_str());
+    request->send(ok ? 200 : 500, "text/plain", ok ? "OK" : "mkdir failed");
+  });
+
+  webserver.on("/api/fs/delete", HTTP_POST, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("path")) { request->send(400, "text/plain", "Missing path"); return; }
+    if (!ensureStorageMounted()) { request->send(503, "text/plain", "Storage busy or not ready"); return; }
+    stopSdPlaybackIfActive();
+    String path = request->getParam("path")->value();
+    if (!path.startsWith("/")) path = "/" + path;
+    bool isDir = request->hasParam("dir") && request->getParam("dir")->value() == "1";
+    bool ok = isDir ? sdman.rmdir(path.c_str()) : sdman.remove(path.c_str());
+    request->send(ok ? 200 : 500, "text/plain", ok ? "OK" : "Delete failed");
+  });
+
+  webserver.on("/api/fs/download", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("path")) { request->send(400, "text/plain", "Missing path"); return; }
+    if (!ensureStorageMounted()) { request->send(503, "text/plain", "Storage busy or not ready"); return; }
+    String path = request->getParam("path")->value();
+    if (!path.startsWith("/")) path = "/" + path;
+    if (!sdman.exists(path.c_str())) { request->send(404, "text/plain", "File not found"); return; }
+    netserver.chunkedHtmlPage("application/octet-stream", request, path.c_str());
+  });
+
+  webserver.on("/api/fs/upload", HTTP_POST,
+    [](AsyncWebServerRequest *request) {
+      FsUploadCtx* ctx = (FsUploadCtx*)request->_tempObject;
+      bool ok = (ctx != nullptr) && !ctx->error &&
+                (ctx->expectedSize == 0 || ctx->writtenBytes == ctx->expectedSize);
+      size_t written = ctx ? ctx->writtenBytes : 0;
+      size_t expected = ctx ? ctx->expectedSize : 0;
+      if (ctx) {
+        if (ctx->buf) free(ctx->buf);
+        delete ctx;
+        request->_tempObject = nullptr;
+      }
+      if (ok) {
+        request->send(200, "text/plain", "OK");
+      } else {
+        char err[96];
+        snprintf(err, sizeof(err), "Incomplete write: %u of %u bytes", (unsigned)written, (unsigned)expected);
+        request->send(500, "text/plain", err);
+      }
+    },
+    [](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final) {
+      if (index == 0) {
+        FsUploadCtx* ctx = new FsUploadCtx();
+        ctx->bufCap = 16384;
+        ctx->buf = (uint8_t*)(psramFound() ? ps_malloc(ctx->bufCap) : malloc(ctx->bufCap));
+        if (!ctx->buf) {
+          ctx->bufCap = 4096;
+          ctx->buf = (uint8_t*)malloc(ctx->bufCap);
+        }
+        ctx->bufUsed = 0;
+        ctx->writtenBytes = 0;
+        ctx->expectedSize = request->hasParam("size") ? (size_t)strtoul(request->getParam("size")->value().c_str(), nullptr, 10) : 0;
+        ctx->error = (ctx->buf == nullptr);
+        request->_tempObject = ctx;
+
+        if (ctx->error || !ensureStorageMounted()) {
+          ctx->error = true;
+          return;
+        }
+        stopSdPlaybackIfActive();
+        #ifndef NETSERVER_LOOP1
+        display.lock();
+        #endif
+
+        String dir = request->hasParam("dir") ? request->getParam("dir")->value() : "/";
+        if (!dir.startsWith("/")) dir = "/" + dir;
+        if (dir.length() > 1 && dir.endsWith("/")) dir.remove(dir.length() - 1);
+
+        int slash = filename.lastIndexOf('/');
+        if (slash >= 0) filename = filename.substring(slash + 1);
+        int bslash = filename.lastIndexOf('\\');
+        if (bslash >= 0) filename = filename.substring(bslash + 1);
+
+        String fullPath = (dir == "/" ? "" : dir) + "/" + filename;
+        if (sdman.exists(fullPath.c_str())) sdman.remove(fullPath.c_str());
+        request->_tempFile = sdman.open(fullPath.c_str(), "w", true);
+        if (!request->_tempFile) {
+          ctx->error = true;
+          #ifndef NETSERVER_LOOP1
+          display.unlock();
+          #endif
+          return;
+        }
+      }
+
+      FsUploadCtx* ctx = (FsUploadCtx*)request->_tempObject;
+      if (len && ctx && !ctx->error && request->_tempFile) {
+        size_t pos = 0;
+        while (pos < len) {
+          size_t space = ctx->bufCap - ctx->bufUsed;
+          size_t copyLen = (len - pos < space) ? (len - pos) : space;
+          memcpy(ctx->buf + ctx->bufUsed, data + pos, copyLen);
+          ctx->bufUsed += copyLen;
+          pos += copyLen;
+          if (ctx->bufUsed == ctx->bufCap) {
+            if (!fsFlushUploadBuf(request->_tempFile, ctx)) break;
+          }
+        }
+      }
+
+      if (final) {
+        if (ctx && !ctx->error && request->_tempFile) {
+          fsFlushUploadBuf(request->_tempFile, ctx);
+        }
+        if (request->_tempFile) {
+          request->_tempFile.flush();
+          request->_tempFile.close();
+        }
+        #ifndef NETSERVER_LOOP1
+        display.unlock();
+        #endif
+      }
+    }
+  );
+
+
+
+    webserver.on("/api/fs/reindex", HTTP_POST, [](AsyncWebServerRequest *request) {
+      if (netserver.sdReindexPending || netserver.sdReindexRunning) {
+        request->send(409, "text/plain", "Reindex already running");
+        return;
+      }
+      if (!ensureStorageMounted()) { request->send(503, "text/plain", "Storage busy or not ready"); return; }
+    netserver.sdReindexClientId = 0;
+    netserver.sdReindexPending = true;
+    request->send(200, "text/plain", "Reindex started");
+  });
+
+#endif
+
 
   webserver.serveStatic("/", SPIFFS, "/www/").setCacheControl("max-age=31536000");
 #ifdef CORS_DEBUG
@@ -90,8 +749,6 @@ bool NetServer::begin(bool quiet) {
   DefaultHeaders::Instance().addHeader(F("Access-Control-Allow-Headers"), F("content-type"));
 #endif
   webserver.begin();
-  //if(strlen(config.store.mdnsname)>0)
-  //  MDNS.begin(config.store.mdnsname);
   websocket.onEvent(onWsEvent);
   webserver.addHandler(&websocket);
   if(!quiet) Serial.println("done");
@@ -101,31 +758,46 @@ bool NetServer::begin(bool quiet) {
 size_t NetServer::chunkedHtmlPageCallback(uint8_t* buffer, size_t maxLen, size_t index){
   File requiredfile;
   bool sdpl = strcmp(netserver.chunkedPathBuffer, PLAYLIST_SD_PATH) == 0;
+#ifdef USE_SD
+  sdpl = sdpl || strncmp(netserver.chunkedPathBuffer, SD_PLAYLISTS_DIR "/",
+                         strlen(SD_PLAYLISTS_DIR) + 1) == 0;
+#endif
   if(sdpl){
     requiredfile = config.SDPLFS()->open(netserver.chunkedPathBuffer, "r");
-  }else{
+  }else if(SPIFFS.exists(netserver.chunkedPathBuffer)){
     requiredfile = SPIFFS.open(netserver.chunkedPathBuffer, "r");
   }
-  if (!requiredfile) return 0;
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  else if(sdman.ready && sdman.exists(netserver.chunkedPathBuffer)){
+    requiredfile = sdman.open(netserver.chunkedPathBuffer, "r");
+  }
+#endif
+  if (!requiredfile) {
+    #ifndef NETSERVER_LOOP1
+    display.unlock();
+    #endif
+    return 0;
+  }
   size_t filesize = requiredfile.size();
   size_t needread = filesize - index;
   if (!needread) {
     requiredfile.close();
+    #ifndef NETSERVER_LOOP1
     display.unlock();
+    #endif
     return 0;
   }
   #ifdef MAX_PL_READ_BYTES
     if(maxLen>MAX_PL_READ_BYTES) maxLen=MAX_PL_READ_BYTES;
   #endif
   size_t canread = (needread > maxLen) ? maxLen : needread;
-  DBGVB("[%s] seek to %d in %s and read %d bytes with maxLen=%d", __func__, index, netserver.chunkedPathBuffer, canread, maxLen);
-  //netserver.loop();
   requiredfile.seek(index, SeekSet);
   requiredfile.read(buffer, canread);
   index += canread;
   if (requiredfile) requiredfile.close();
   return canread;
 }
+
 
 void NetServer::chunkedHtmlPage(const String& contentType, AsyncWebServerRequest *request, const char * path) {
   memset(chunkedPathBuffer, 0, sizeof(chunkedPathBuffer));
@@ -174,7 +846,6 @@ void NetServer::processQueue(){
       case PLAYLISTSAVED:   {
         #ifdef USE_SD
         if(config.getMode()==PM_SDCARD) {
-        //  config.indexSDPlaylist();
           config.initSDPlaylist();
         }
         #endif
@@ -186,11 +857,9 @@ void NetServer::processQueue(){
       }
       case GETACTIVE: {
           bool dbgact = false, nxtn=false;
-          //String act = F("\"group_wifi\",");
           nsBuf[0]='\0';
           APPEND_GROUP("group_wifi");
           if (network.status == CONNECTED) {
-                                                                //act += F("\"group_system\",");
                                                                 APPEND_GROUP("group_system");
             if (BRIGHTNESS_PIN != 255 || DSP_CAN_FLIPPED || DSP_MODEL == DSP_NOKIA5110 || dbgact)    APPEND_GROUP("group_display");
           #ifdef USE_NEXTION
@@ -211,6 +880,7 @@ void NetServer::processQueue(){
                                                                 APPEND_GROUP("group_timezone");
             if (SHOW_WEATHER || dbgact)                         APPEND_GROUP("group_weather");
                                                                 APPEND_GROUP("group_controls");
+																APPEND_GROUP("group_timer");
             if (ENC_BTNL != 255 || ENC2_BTNL != 255 || dbgact)  APPEND_GROUP("group_encoder");
             if (IR_PIN != 255 || dbgact)                        APPEND_GROUP("group_ir");
             if (!psramInit())                                   APPEND_GROUP("group_buffer");
@@ -234,47 +904,80 @@ void NetServer::processQueue(){
           requestOnChange(BALANCE, clientId); 
           requestOnChange(BITRATE, clientId); 
           requestOnChange(MODE, clientId); 
-          requestOnChange(SDINIT, clientId);
-          requestOnChange(GETPLAYERMODE, clientId); 
+                    requestOnChange(SDINIT, clientId);
+          requestOnChange(GETPLAYERMODE, clientId);
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+          btBridge.sendStatusToWs();
+#endif
           if (config.getMode()==PM_SDCARD) { requestOnChange(SDPOS, clientId); requestOnChange(SDLEN, clientId); requestOnChange(SDSNUFFLE, clientId); } 
-          return; 
+          return;
+ 
           break;
         }
-      case GETSYSTEM:     sprintf (wsBuf, "{\"sst\":%d,\"aif\":%d,\"vu\":%d,\"softr\":%d,\"vut\":%d,\"vufs\":%d,\"mdns\":\"%s\",\"batt\":%d,\"voltg\":%d,\"bofs\":%.3f,\"ipaddr\":\"%s\", \"abuff\": %d, \"telnet\": %d, \"watchdog\": %d }", 
-                                  config.store.smartstart != 2, 
-                                  config.store.audioinfo, 
-                                  config.store.vumeter, 
-                                  config.store.softapdelay,
-                                  config.vuThreshold,
-                                  config.store.vufadespeed, 				// **************************************
-                                  config.store.mdnsname,
-                                  config.store.batteryon, 				// **************************************
-                                  config.store.voltageon, 				// **************************************
-                                  config.store.batoffset, 				// **************************************
-                                  config.ipToStr(WiFi.localIP()),
-                                  config.store.abuff,
-                                  config.store.telnet,
-                                  config.store.watchdog); 
-                                  break;
-      case GETSCREEN:     sprintf (wsBuf, "{\"flip\":%d,\"inv\":%d,\"nump\":%d,\"tsf\":%d,\"tsd\":%d,\"dspon\":%d,\"br\":%d,\"con\":%d,\"scre\":%d,\"scrt\":%d,\"scrb\":%d,\"scrpe\":%d,\"scrpt\":%d,\"scrpb\":%d,\"fadr\":%d,\"fmin\":%d,\"fadt\":%d}", 
-                                  config.store.flipscreen, 
-                                  config.store.invertdisplay, 
-                                  config.store.numplaylist, 
-                                  config.store.fliptouch, 
-                                  config.store.dbgtouch, 
-                                  config.store.dspon, 
-                                  config.store.brightness, 
-                                  config.store.contrast,
-                                  config.store.screensaverEnabled,
-                                  config.store.screensaverTimeout,
-                                  config.store.screensaverBlank,
-                                  config.store.screensaverPlayingEnabled,
-                                  config.store.screensaverPlayingTimeout,
-                                  config.store.screensaverPlayingBlank,
-                                  config.store.faderon, 				// **************************************
-                                  config.store.fadermin, 				// **************************************
-                                  config.store.fadertimeout); 			// **************************************
-                                  break;
+ case GETSYSTEM:     sprintf (wsBuf, "{\"sst\":%d,\"aif\":%d,\"vu\":%d,\"usbhost\":%d,\"softr\":%d,\"vut\":%d,\"vufs\":%d,\"svufs\":%d,\"vuagc\":%d,\"vusens\":%d,\"mdns\":\"%s\",\"batt\":%d,\"voltg\":%d,\"bofs\":%.3f,\"ipaddr\":\"%s\", \"abuff\": %d, \"telnet\": %d, \"watchdog\": %d,\"mutebtdelay\":%u }",
+                             config.store.smartstart != 2, 
+                             config.store.audioinfo, 
+                             config.store.vumeter, 
+                             config.store.usbHostMode,
+                             config.store.softapdelay,
+                             config.vuThreshold,
+                             config.store.vufadespeed,
+                             config.store.screensaverVufadespeed,
+                             config.store.vuAgcPreset,
+                             config.store.vuSensitivity,
+                             config.store.mdnsname,
+                             config.store.batteryon,
+                             config.store.voltageon,
+                             config.store.batoffset,
+                             config.ipToStr(WiFi.localIP()),
+                             config.store.abuff,
+                             config.store.telnet,
+                             config.store.watchdog,
+                             (unsigned)config.store.muteBtDelay);
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+                             btBridge.requestStatus();
+							 btBridge.sendStatusToWs();
+#endif
+                             break;
+
+
+                  case GETSCREEN: {
+          const uint8_t scrVuType = !config.store.screensaverPlayingEnabled ? 0
+              : (config.store.screensaverPlayingBlank ? 4
+                  : (config.store.screensaverPlayingVu ? (config.store.screensaverPlaying6E5C ? 3 : 2) : 1));
+          const uint8_t scrStopType = config.store.screensaverEnabled
+              ? (config.store.screensaverBlank + 1) : 0;
+
+          sprintf (wsBuf, "{\"flip\":%d,\"inv\":%d,\"nump\":%d,\"tsf\":%d,\"tsd\":%d,\"dspon\":%d,\"br\":%d,\"con\":%d,\"scre\":%d,\"scrt\":%d,\"scrb\":%d,\"scrstoptype\":%d,\"scrpe\":%d,\"scrpt\":%d,\"scrpb\":%d,\"scrpvu\":%d,\"scr6e5c\":%d,\"scrvutype\":%d,\"scr6e5cstyle\":%d,\"scr6e5ccycle\":%d,\"fadr\":%d,\"fmin\":%d,\"fadt\":%d}", 
+                              config.store.flipscreen, 
+                              config.store.invertdisplay, 
+                              config.store.numplaylist, 
+                              config.store.fliptouch, 
+                              config.store.dbgtouch, 
+                              config.store.dspon, 
+                              config.store.brightness, 
+                              config.store.contrast,
+                              config.store.screensaverEnabled,
+                              config.store.screensaverTimeout,
+                              config.store.screensaverBlank,
+                              scrStopType,
+                              config.store.screensaverPlayingEnabled,
+                              config.store.screensaverPlayingTimeout,
+                              config.store.screensaverPlayingBlank,
+                              config.store.screensaverPlayingVu,
+                              config.store.screensaverPlaying6E5C,
+                              scrVuType,
+                              config.store.screensaver6E5CStyle,
+                              config.store.screensaver6E5CCycleMin,
+                              config.store.faderon,
+                              config.store.fadermin,
+                              config.store.fadertimeout);
+          break;
+      }
+
+
+
+
       case GETTIMEZONE:   sprintf (wsBuf, "{\"tzh\":%d,\"tzm\":%d,\"sntp1\":\"%s\",\"sntp2\":\"%s\", \"timeint\":%d,\"timeintrtc\":%d}", 
                                   config.store.tzHour, 
                                   config.store.tzMin, 
@@ -287,25 +990,35 @@ void NetServer::processQueue(){
                                   config.store.showweather, 
                                   config.store.weatherlat, 
                                   config.store.weatherlon, 
-                                  config.store.grndlevel, 					// *******************************
+                                  config.store.grndlevel,
                                   config.store.weatherkey, 
                                   config.store.weatherSyncInterval);
                                   break;
-      case GETCONTROLS:   sprintf (wsBuf, "{\"vols\":%d,\"enca\":%d,\"irtl\":%d,\"skipup\":%d}", 
-                                  config.store.volsteps, 
-                                  config.store.encacc, 
+    case GETCONTROLS:   sprintf (wsBuf, "{\"vols\":%d,\"enca\":%d,\"irtl\":%d,\"skipup\":%d,\"autoStartTime\":\"%s\",\"autoStopTime\":\"%s\",\"autoTimerEnabled\":%d,\"autoTimerStation\":%d,\"autoTimerVolume\":%d,\"autoTimerDays\":%u,\"autoTimerStopAlways\":%d,\"autoTimerFadeOutSec\":%u,\"autoTimerSource\":%u}",
+                                  config.store.volsteps,
+                                  config.store.encacc,
                                   config.store.irtlp,
-                                  config.store.skipPlaylistUpDown); 
+                                  config.store.skipPlaylistUpDown,
+                                  config.store.autoStartTime[0] ? config.store.autoStartTime : "",
+                                  config.store.autoStopTime[0] ? config.store.autoStopTime : "",
+                                  config.store.autoTimerEnabled,
+                                  config.store.autoTimerStation,
+                                  config.store.autoTimerVolume,
+                                  (unsigned)(config.store.autoTimerDays & 0x7F),
+                                  config.store.autoTimerStopAlways,
+                                  (unsigned)config.store.autoTimerFadeOutSec,
+                                  (unsigned)config.store.autoTimerSource);
                                   break;
+
       case DSPON:         sprintf (wsBuf, "{\"dspontrue\":%d}", 1); break;
       case STATION:       requestOnChange(STATIONNAME, clientId); requestOnChange(ITEM, clientId); break;
       case STATIONNAME:   sprintf (wsBuf, "{\"payload\":[{\"id\":\"nameset\", \"value\": \"%s\"}]}", config.station.name); break;
       case ITEM:          sprintf (wsBuf, "{\"current\": %d}", config.lastStation()); break;
       case TITLE:         sprintf (wsBuf, "{\"payload\":[{\"id\":\"meta\", \"value\": \"%s\"}]}", config.station.title); telnet.printf("##CLI.META#: %s\n> ", config.station.title); break;
       case VOLUME:        sprintf (wsBuf, "{\"payload\":[{\"id\":\"volume\", \"value\": %d}]}", config.store.volume); telnet.printf("##CLI.VOL#: %d\n", config.store.volume); break;
-      case NRSSI:         sprintf (wsBuf, "{\"payload\":[{\"id\":\"rssi\", \"value\": %d}, {\"id\":\"heap\", \"value\": %d}]}", rssi, (player.isRunning() && config.store.audioinfo)?(int)(100*player.inBufferFilled()/playerBufMax):0); /*rssi = 255;*/ break;
+      case NRSSI:         sprintf (wsBuf, "{\"payload\":[{\"id\":\"rssi\", \"value\": %d}, {\"id\":\"heap\", \"value\": %d}]}", rssi, (player.isRunning() && config.store.audioinfo)?(int)(100*player.inBufferFilled()/playerBufMax):0); break;
       case SDPOS:         sprintf (wsBuf, "{\"sdpos\": %lu,\"sdend\": %lu,\"sdtpos\": %lu,\"sdtend\": %lu}", 
-                                  player.getAudioFilePosition(), 				// *****************************
+                                  player.getAudioFilePosition(),
                                   player.getFileSize(), 
                                   player.getAudioCurrentTime(), 
                                   player.getAudioFileDuration()); 
@@ -316,20 +1029,49 @@ void NetServer::processQueue(){
       case MODE:          sprintf (wsBuf, "{\"payload\":[{\"id\":\"playerwrap\", \"value\": \"%s\"}]}", player.status() == PLAYING ? "playing" : "stopped"); telnet.info(); break;
       case EQUALIZER:     sprintf (wsBuf, "{\"payload\":[{\"id\":\"bass\", \"value\": %d}, {\"id\": \"middle\", \"value\": %d}, {\"id\": \"trebble\", \"value\": %d}]}", config.store.bass, config.store.middle, config.store.trebble); break;
       case BALANCE:       sprintf (wsBuf, "{\"payload\":[{\"id\": \"balance\", \"value\": %d}]}", config.store.balance); break;
-      case SDINIT:        sprintf (wsBuf, "{\"sdinit\": %d}", SDC_CS!=255); break;
-      case GETPLAYERMODE: sprintf (wsBuf, "{\"playermode\": \"%s\"}", config.getMode()==PM_SDCARD?"modesd":"modeweb"); break;
+      case SDINIT:        sprintf (wsBuf, "{\"sdinit\": %d}", SDC_CS!=255 || config.store.usbHostMode); break;
+      case GETPLAYERMODE:
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+        if(config.bluetoothActive) {
+          if (config.getMode() == PM_SDCARD) {
+            snprintf(wsBuf, sizeof(wsBuf),
+                     "{\"playermode\":\"modebt\",\"playmode\":%d,\"sdpl\":%u,\"sdplpath\":\"%s\"}",
+                     config.getMode(), config.store.lastSdPlaylist, SD_PLAYLISTS_LIST);
+          } else {
+            sprintf (wsBuf, "{\"playermode\":\"modebt\",\"playmode\":%d}", config.getMode());
+          }
+        } else if (config.getMode() == PM_SDCARD) {
+          snprintf(wsBuf, sizeof(wsBuf),
+                   "{\"playermode\":\"modesd\",\"sdpl\":%u,\"sdplpath\":\"%s\"}",
+                   config.store.lastSdPlaylist, SD_PLAYLISTS_LIST);
+        } else {
+          sprintf (wsBuf, "{\"playermode\":\"modeweb\"}");
+        }
+#else
+        if (config.getMode() == PM_SDCARD) {
+          snprintf(wsBuf, sizeof(wsBuf),
+                   "{\"playermode\":\"modesd\",\"sdpl\":%u,\"sdplpath\":\"%s\"}",
+                   config.store.lastSdPlaylist, SD_PLAYLISTS_LIST);
+        } else {
+          sprintf (wsBuf, "{\"playermode\": \"modeweb\"}");
+        }
+#endif
+        break;
       #ifdef USE_SD
         case CHANGEMODE:    config.changeMode(config.newConfigMode); return; break;
       #endif
       default:          break;
     }
     if (strlen(wsBuf) > 0) {
-      if (clientId == 0) { websocket.textAll(wsBuf); }else{ websocket.text(clientId, wsBuf); }
+      if (clientId == 0) { websocket.textAll(wsBuf); } else { websocket.text(clientId, wsBuf); }
   #ifdef MQTT_ROOT_TOPIC
       if (clientId == 0 && (request.type == STATION || request.type == ITEM || request.type == TITLE || request.type == MODE)) mqttPublishStatus();
       if (clientId == 0 && request.type == VOLUME) mqttPublishVolume();
   #endif
     }
+
+
+
   }
 }
 
@@ -340,6 +1082,36 @@ void NetServer::loop() {
     delay(100);
     ESP.restart();
   }
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  if (sdReindexPending && !sdReindexRunning) {
+    const uint8_t clientId = sdReindexClientId;
+    sdReindexRunning = true;
+    sdReindexPending = false;
+    BaseType_t taskResult;
+#if portNUM_PROCESSORS > 1
+    const BaseType_t reindexCore =
+        CONFIG_ASYNC_TCP_RUNNING_CORE == 0 ? 1 : 0;
+    taskResult = xTaskCreatePinnedToCore(
+        reindexSDTask, "sdReindex", 8192, &netserver, 1, NULL, reindexCore);
+#else
+    taskResult = xTaskCreate(reindexSDTask, "sdReindex", 8192, &netserver, 1, NULL);
+#endif
+    if (taskResult != pdPASS) {
+      sdReindexRunning = false;
+      if (clientId > 0) {
+        websocket.text(clientId, "{\"sderror\":\"reindex\"}");
+      } else {
+        websocket.textAll("{\"sderror\":\"reindex\"}");
+      }
+    }
+  }
+#endif
+
+
+  if (sdReindexRunning) {
+    websocket.cleanupClients();
+    return;
+  }
   processQueue();
   websocket.cleanupClients();
   switch (importRequest) {
@@ -347,7 +1119,6 @@ void NetServer::loop() {
     case IMWIFI:  config.saveWifi(); importRequest = IMDONE; break;
     default:      break;
   }
-  //processQueue();
 }
 
 #if IR_PIN!=255
@@ -357,9 +1128,14 @@ void NetServer::irToWs(const char* protocol, uint64_t irvalue) {
   websocket.textAll(wsBuf);
 }
 void NetServer::irValsToWs() {
-  if (!irRecordEnable) return;
+  if (!irRecordEnable || config.irindex < 0 || config.irindex >= IR_BUTTON_COUNT) return;
   wsBuf[0]='\0';
-  sprintf (wsBuf, "{\"irvals\": [%llu, %llu, %llu]}", config.ircodes.irVals[config.irindex][0], config.ircodes.irVals[config.irindex][1], config.ircodes.irVals[config.irindex][2]);
+  snprintf(wsBuf, sizeof(wsBuf),
+           "{\"irvals\": [%llu, %llu, %llu], \"iraction\": %u}",
+           config.irCode(config.irindex, 0),
+           config.irCode(config.irindex, 1),
+           config.irCode(config.irindex, 2),
+           config.irAction(config.irindex));
   websocket.textAll(wsBuf);
 }
 #endif
@@ -374,25 +1150,109 @@ void NetServer::onWsMessage(void *arg, uint8_t *data, size_t len, uint8_t client
         return;
       }
 
-      if (strcmp(_wscmd, "batteryon") == 0) { 							// On/Off Battery
+      if (strcmp(_wscmd, "usbhost") == 0) {
+        const bool enabled = atoi(_wsval) != 0;
+        if(enabled == config.store.usbHostMode){
+          websocket.text(clientId, "{\"usbhost\":0}");
+          return;
+        }
+        if(config.getMode() == PM_SDCARD && player.isRunning()){
+          player.sendCommand({PR_STOP, 0});
+        }
+        if(sdman.ready){
+          sdman.stop();
+        }
+        config.saveValue(&config.store.usbHostMode, enabled);
+        websocket.text(clientId, "{\"usbhost\":1}");
+        delay(500);
+        esp_restart();
+        return;
+      }
+
+#ifdef USE_SD
+      if (strcmp(_wscmd, "sdplaylist") == 0) {
+        if (sdReindexRunning) {
+          websocket.text(clientId, "{\"sderror\":\"playlist\"}");
+          return;
+        }
+        char* end = NULL;
+        long playlist = strtol(_wsval, &end, 10);
+        if (config.getMode() != PM_SDCARD || end == _wsval || *end != '\0' ||
+            playlist < 0 || playlist > UINT8_MAX ||
+            !config.setSdPlaylist((uint8_t)playlist)) {
+          websocket.text(clientId, "{\"sderror\":\"playlist\"}");
+          return;
+        }
+        if (player.isRunning() && config.playlistLength() > 0) {
+          player.sendCommand({PR_PLAY, 1});
+        }
+        if (display.mode() == STATIONS) {
+          display.currentPlItem = 1;
+          display.resetQueue();
+          display.putRequest(DRAWPLAYLIST, 1);
+        }
+        requestOnChange(GETINDEX, clientId);
+        return;
+      }
+      if (strcmp(_wscmd, "sdreindex") == 0) {
+        if (config.getMode() != PM_SDCARD || strcmp(_wsval, "1") != 0) {
+          websocket.text(clientId, "{\"sderror\":\"reindex\"}");
+          return;
+        }
+        if (sdReindexPending || sdReindexRunning) {
+          websocket.text(clientId, "{\"sderror\":\"reindex\"}");
+          return;
+        }
+        sdReindexClientId = clientId;
+        sdReindexPending = true;
+        return;
+      }
+#endif
+
+      // === FIX: обработка команд окна timezone (tzh, tzm, sntp1, sntp2) ===
+      if (strcmp(_wscmd, "tzh") == 0) {
+        config.saveValue(&config.store.tzHour, (int8_t)atoi(_wsval), false);
+        return;
+      }
+      if (strcmp(_wscmd, "tzm") == 0) {
+        config.saveValue(&config.store.tzMin, (int8_t)atoi(_wsval), true);
+        return;
+      }
+      if (strcmp(_wscmd, "sntp1") == 0) {
+        config.setSntpOne(_wsval);
+        return;
+      }
+      if (strcmp(_wscmd, "sntp2") == 0) {
+        config.setSntpTwo(_wsval);
+        return;
+      }
+      // === /FIX ===
+
+      if (strcmp(_wscmd, "mutebtdelay") == 0) {
+        int delay = atoi(_wsval);
+        if (delay < 0) delay = 0;
+        if (delay > 60) delay = 60;
+        config.saveValue(&config.store.muteBtDelay, (uint8_t)delay);
+        netserver.requestOnChange(GETSYSTEM, clientId);
+        return;
+      }
+
+      if (strcmp(_wscmd, "batteryon") == 0) {
         config.saveValue(&config.store.batteryon, (bool)atoi(_wsval), true);
-//Serial.printf("###################config Battery Status: %s\n", (config.store.batteryon)?"ON":"OFF");			// ��������
         displayMode_e m = display.mode();
         display.putRequest(NEWMODE, CLEAR);
         display.putRequest(NEWMODE, m);
         return;
       }
-      if (strcmp(_wscmd, "voltageon") == 0) { 							// On/Of Voltage
+      if (strcmp(_wscmd, "voltageon") == 0) {
         config.saveValue(&config.store.voltageon, (bool)atoi(_wsval), true);
-//Serial.printf("###################config Battery Voltage: %s\n", (config.store.voltageon)?"ON":"OFF");			// ��������
         displayMode_e m = display.mode();
         display.putRequest(NEWMODE, CLEAR);
         display.putRequest(NEWMODE, m);
         return;
       }
       if (strcmp(_wscmd, "batoffset") == 0) {
-        config.saveValue(&config.store.batoffset, (float)atof(_wsval), true); 		// Set Voltage offset
-//Serial.printf("######################### Battery offset: %.3f\n", (float)atof(_wsval));						// ��������
+        config.saveValue(&config.store.batoffset, (float)atof(_wsval), true);
         return;
       }
 
@@ -413,50 +1273,198 @@ void NetServer::onWsMessage(void *arg, uint8_t *data, size_t len, uint8_t client
       }
       if (strcmp(_wscmd, "submitplaylistdone") == 0) {
 #ifdef MQTT_ROOT_TOPIC
-        //mqttplaylistticker.attach(5, mqttplaylistSend);
         timekeeper.waitAndDo(5, mqttplaylistSend);
 #endif
         if (player.isRunning()) player.sendCommand({PR_PLAY, -config.lastStation()});
         return;
       }
 
-      if (strcmp(_wscmd, "vufadespeed") == 0) { 					// Set VU faderspeed
-        config.saveValue(&config.store.vufadespeed, (uint8_t)atoi(_wsval), true);
+      if (strcmp(_wscmd, "vufadespeed") == 0) {
+        config.setVuFadespeed((uint8_t)atoi(_wsval));
         netserver.requestOnChange(GETSYSTEM, clientId);
         return;
       }
 
-      if (strcmp(_wscmd, "faderon") == 0) { 						// On/Off Fader
+      if (strcmp(_wscmd, "screensavervufadespeed") == 0) {
+        int fadeSpeed = atoi(_wsval);
+        if (fadeSpeed < 1) fadeSpeed = 1;
+        if (fadeSpeed > 20) fadeSpeed = 20;
+        config.setScreensaverVuFadespeed((uint8_t)fadeSpeed);
+        netserver.requestOnChange(GETSYSTEM, clientId);
+        return;
+      }
+
+            if (strcmp(_wscmd, "screensaver6e5cstyle") == 0) {
+        int style = atoi(_wsval);
+        if (style < 0) style = 0;
+        if (style > 3) style = 3;
+        config.setScreensaver6E5CStyle((uint8_t)style);
+        netserver.requestOnChange(GETSCREEN, clientId);
+        return;
+      }
+      if (strcmp(_wscmd, "screensavervutype") == 0) {
+        int vtype = atoi(_wsval);
+        if (vtype < 0) vtype = 0;
+        if (vtype > 4) vtype = 0;
+        config.setScreensaverVuType((uint8_t)vtype);
+        netserver.requestOnChange(GETSCREEN, clientId);
+        return;
+      }
+      if (strcmp(_wscmd, "screensaverstoptype") == 0) {
+        int stype = atoi(_wsval);
+        if (stype < 0) stype = 0;
+        if (stype > 3) stype = 3;
+        config.setScreensaverStopType((uint8_t)stype);
+        netserver.requestOnChange(GETSCREEN, clientId);
+        return;
+      }
+
+
+
+
+
+      if (strcmp(_wscmd, "screensaver6e5ccycle") == 0) {
+        int mins = atoi(_wsval);
+        if (mins < 1) mins = 1;
+        if (mins > 60) mins = 60;
+        config.saveValue(&config.store.screensaver6E5CCycleMin, (uint8_t)mins);
+        netserver.requestOnChange(GETSCREEN, clientId);
+        return;
+      }
+
+      if (strcmp(_wscmd, "screensaver6e5ccycle") == 0 || strcmp(_wscmd, "scr6e5ccycle") == 0) {
+        int mins = atoi(_wsval);
+        if (mins < 1) mins = 1;
+        if (mins > 60) mins = 60;
+        config.saveValue(&config.store.screensaver6E5CCycleMin, (uint8_t)mins);
+        netserver.requestOnChange(GETSCREEN, clientId);
+        return;
+      }
+
+      if (strcmp(_wscmd, "vuagcpreset") == 0 || strcmp(_wscmd, "vuagc") == 0) {
+        int preset = atoi(_wsval);
+        if (preset < 1) preset = 1;
+        if (preset > 3) preset = 3;
+        config.saveValue(&config.store.vuAgcPreset, (uint8_t)preset);
+        netserver.requestOnChange(GETSYSTEM, clientId);
+        return;
+      }
+
+      if (strcmp(_wscmd, "vusensitivity") == 0 || strcmp(_wscmd, "vusens") == 0) {
+        int sens = atoi(_wsval);
+        if (sens < 50) sens = 50;
+        if (sens > 130) sens = 130;
+        config.saveValue(&config.store.vuSensitivity, (uint8_t)sens);
+        netserver.requestOnChange(GETSYSTEM, clientId);
+        return;
+      }
+
+
+
+
+      if (strcmp(_wscmd, "faderon") == 0) {
         #if (BRIGHTNESS_PIN != 255)
           config.saveValue(&config.store.faderon, (bool)atoi(_wsval), true);
-//Serial.printf("###################config Fader Status: %s\n", (config.store.faderon)?"ON":"OFF");		// ��������
           updateFaderState();
         #endif
         return;
       }
-      if (strcmp(_wscmd, "fadermin") == 0) { 						// Set Fader minimum
+      if (strcmp(_wscmd, "fadermin") == 0) {
         #if (BRIGHTNESS_PIN != 255)
           config.saveValue(&config.store.fadermin, (uint8_t)atoi(_wsval), true);
-//Serial.printf("######################### Set Fader min: %d\n", config.store.fadermin);			// ��������
           updateFaderState();
         #endif
         return;
       }
-      if (strcmp(_wscmd, "fadertimeout") == 0) { 					// Set Fader timeout
+      if (strcmp(_wscmd, "fadertimeout") == 0) {
         #if (BRIGHTNESS_PIN != 255)
           config.saveValue(&config.store.fadertimeout, (uint16_t)atoi(_wsval), true);
-//Serial.printf("######################### Set Fader Time: %d\n", config.store.fadertimeout);		// ��������
           updateFaderState();
         #endif
         return;
       }
 
-      if (strcmp(_wscmd, "grndl") == 0) { 							 // Set Ground Level
+      if (strcmp(_wscmd, "grndl") == 0) {
         config.saveValue(&config.store.grndlevel, (uint16_t)atoi(_wsval), true);
-Serial.printf("######################### New ground level: %d\n", config.store.grndlevel);			// ��������
+        Serial.printf("######################### New ground level: %d\n", config.store.grndlevel);
         return;
       }
 
+      if (strcmp(_wscmd, "autoStartTime") == 0) {
+        strlcpy(config.store.autoStartTime, _wsval, sizeof(config.store.autoStartTime));
+        config.saveValue(config.store.autoStartTime, config.store.autoStartTime,
+                         sizeof(config.store.autoStartTime), true, true);
+        return;
+      }
+
+      if (strcmp(_wscmd, "autoStopTime") == 0) {
+        strlcpy(config.store.autoStopTime, _wsval, sizeof(config.store.autoStopTime));
+        config.saveValue(config.store.autoStopTime, config.store.autoStopTime,
+                         sizeof(config.store.autoStopTime), true, true);
+        return;
+      }
+
+      if (strcmp(_wscmd, "autoTimerEnabled") == 0) {
+        config.saveValue(&config.store.autoTimerEnabled, (bool)atoi(_wsval), true, true);
+        return;
+      }
+      if (strcmp(_wscmd, "autoTimerStation") == 0) {
+        config.saveValue(&config.store.autoTimerStation, (uint16_t)atoi(_wsval), true, true);
+        return;
+      }
+
+      if (strcmp(_wscmd, "autoTimerVolume") == 0) {
+        config.saveValue(&config.store.autoTimerVolume, (uint8_t)atoi(_wsval), true, true);
+        return;
+      }
+      if (strcmp(_wscmd, "autoTimerDays") == 0) {
+        config.saveValue(&config.store.autoTimerDays, (uint8_t)(atoi(_wsval) & 0x7F), true, true);
+        return;
+      }
+      if (strcmp(_wscmd, "autoTimerStopAlways") == 0) {
+        config.saveValue(&config.store.autoTimerStopAlways, (bool)atoi(_wsval), true, true);
+        return;
+      }
+      if (strcmp(_wscmd, "autoTimerSource") == 0) {
+        config.setAutoTimerSource((uint8_t)atoi(_wsval));
+        return;
+      }
+      if (strcmp(_wscmd, "autoTimerFadeOutSec") == 0) {
+        int duration = atoi(_wsval);
+        if (duration < 5) duration = 5;
+        if (duration > 3600) duration = 3600;
+        config.saveValue(&config.store.autoTimerFadeOutSec, (uint16_t)duration, true, true);
+        return;
+      }
+
+
+      // === сброс флагов срабатывания таймера (при Apply) ===
+      if (strcmp(_wscmd, "autoTimerLastStart") == 0) {
+        config.saveValue(&config.store.autoTimerLastStart, (uint32_t)strtoul(_wsval, NULL, 10), true, true);
+        return;
+      }
+      if (strcmp(_wscmd, "autoTimerLastStop") == 0) {
+        config.saveValue(&config.store.autoTimerLastStop, (uint32_t)strtoul(_wsval, NULL, 10), true, true);
+        return;
+      }
+
+      if (strcmp(_wscmd, "reset") == 0) {
+        if (strcmp(_wsval, "timer") == 0) {
+          config.saveValue(config.store.autoStartTime, "", sizeof(config.store.autoStartTime), true, true);
+          config.saveValue(config.store.autoStopTime,  "", sizeof(config.store.autoStopTime),  true, true);
+          config.saveValue(&config.store.autoTimerEnabled,   false,       true, true);
+          config.saveValue(&config.store.autoTimerStation,   (uint16_t)0, true, true);
+          config.saveValue(&config.store.autoTimerVolume,    (uint8_t)12, true, true);
+          config.saveValue(&config.store.autoTimerLastStart, (uint32_t)0, true, true);
+          config.saveValue(&config.store.autoTimerLastStop,  (uint32_t)0, true, true);
+          config.saveValue(&config.store.autoTimerDays,      (uint8_t)0x7F, true, true);
+          config.saveValue(&config.store.autoTimerStopAlways, true, true, true);
+          config.saveValue(&config.store.autoTimerFadeOutSec, (uint16_t)10, true, true);
+		            config.saveValue(&config.store.autoTimerSource, (uint8_t)0, true, true);
+
+        }
+        return;
+      }
       if(cmd.exec(_wscmd, _wsval, clientId)){
         return;
       }
@@ -480,7 +1488,6 @@ int NetServer::_readPlaylistLine(File &file, char * line, size_t size){
 
 bool NetServer::importPlaylist() {
   if(config.getMode()==PM_SDCARD) return false;
-  //player.sendCommand({PR_STOP, 0});
   File tempfile = SPIFFS.open(TMP_PATH, "r");
   if (!tempfile) {
     return false;
@@ -534,7 +1541,6 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
   if(request->url()=="/upload"){
     if (!index) {
       if(filename!="tempwifi.csv"){
-        //player.sendCommand({PR_STOP, 0});
         if(SPIFFS.exists(PLAYLIST_PATH)) SPIFFS.remove(PLAYLIST_PATH);
         if(SPIFFS.exists(INDEX_PATH)) SPIFFS.remove(INDEX_PATH);
         if(SPIFFS.exists(PLAYLIST_SD_PATH)) SPIFFS.remove(PLAYLIST_SD_PATH);
@@ -579,7 +1585,7 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
         request->send(200, "text/html", updateError());
       }
     }
-  }else{ // "/webboard"
+  }else{
     DBGVB("File: %s, size:%u bytes, index: %u, final: %s\n", filename.c_str(), len, index, final?"true":"false");
     if (!index) {
       player.sendCommand({PR_STOP, 0});
@@ -599,7 +1605,21 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
 
 void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
   switch (type) {
-    case WS_EVT_CONNECT: /*netserver.requestOnChange(STARTUP, client->id()); */if (config.store.audioinfo) Serial.printf("[WEBSOCKET] client #%lu connected from %s\n", client->id(), config.ipToStr(client->remoteIP())); break;
+    case WS_EVT_CONNECT:
+      if (config.store.audioinfo) Serial.printf("[WEBSOCKET] client #%lu connected from %s\n", client->id(), config.ipToStr(client->remoteIP()));
+
+
+#if IR_PIN!=255
+      {
+        char features[64];
+        snprintf(features, sizeof(features),
+                 "{\"irfeatures\":{\"sd\":%s,\"power\":%s}}",
+                 SDC_CS != 255 ? "true" : "false",
+                 POWER_PIN != 255 ? "true" : "false");
+        client->text(features);
+      }
+#endif
+      break;
     case WS_EVT_DISCONNECT: if (config.store.audioinfo) Serial.printf("[WEBSOCKET] client #%lu disconnected\n", client->id()); break;
     case WS_EVT_DATA: netserver.onWsMessage(arg, data, len, client->id()); break;
     case WS_EVT_PONG:
@@ -632,17 +1652,32 @@ void handleNotFound(AsyncWebServerRequest * request) {
       if (strcmp(request->url().c_str(), PLAYLIST_PATH) == 0) while (mqttplaylistblock) vTaskDelay(5);
 #endif
       if(strcmp(request->url().c_str(), PLAYLIST_PATH) == 0 && config.getMode()==PM_SDCARD){
-        netserver.chunkedHtmlPage("application/octet-stream", request, PLAYLIST_SD_PATH);
+        if (netserver.sdReindexRunning) {
+          request->send(503, "text/plain", "SD playlists are being reindexed");
+          return;
+        }
+        netserver.chunkedHtmlPage("application/octet-stream", request, config.sdPlaylistTrackPath());
       }else{
         netserver.chunkedHtmlPage("application/octet-stream", request, request->url().c_str());
       }
       return;
-    }// if (strcmp(request->url().c_str(), PLAYLIST_PATH) == 0 || 
-  }// if (request->method() == HTTP_GET)
+    }
+#ifdef USE_SD
+    if (config.getMode() == PM_SDCARD &&
+        strcmp(request->url().c_str(), SD_PLAYLISTS_LIST) == 0) {
+      if (netserver.sdReindexRunning) {
+        request->send(503, "text/plain", "SD playlists are being reindexed");
+        return;
+      }
+      netserver.chunkedHtmlPage("text/csv; charset=utf-8", request, SD_PLAYLISTS_LIST);
+      return;
+    }
+#endif
+  }
   
   if (request->method() == HTTP_POST) {
-    if(request->url()=="/webboard"){ request->redirect("/"); return; } // <--post files from /data/www
-    if(request->url()=="/upload"){ // <--upload playlist.csv or wifi.csv
+    if(request->url()=="/webboard"){ request->redirect("/"); return; }
+    if(request->url()=="/upload"){
       if (request->hasParam("plfile", true, true)) {
         netserver.importRequest = IMPL;
         request->send(200);
@@ -654,26 +1689,31 @@ void handleNotFound(AsyncWebServerRequest * request) {
       }
       return;
     }
-    if(request->url()=="/update"){ // <--upload firmware
+    if(request->url()=="/update"){
       shouldReboot = !Update.hasError();
       AsyncWebServerResponse *response = request->beginResponse(200, "text/plain", shouldReboot ? "OK" : updateError());
       response->addHeader("Connection", "close");
       request->send(response);
       return;
     }
-  }// if (request->method() == HTTP_POST)
+  }
   
   if (request->url() == "/favicon.ico") {
     request->send(200, "image/x-icon", "data:,");
     return;
   }
   if (request->url() == "/variables.js") {
-    sprintf (netserver.nsBuf, "var yoVersion='%s';\nvar formAction='%s';\nvar playMode='%s';\n", YOVERSION, (network.status == CONNECTED && !config.emptyFS)?"webboard":"", (network.status == CONNECTED)?"player":"ap");
+    sprintf (netserver.nsBuf, "var yoVersion='%s';\nvar formAction='%s';\nvar playMode='%s';\nvar bluetoothEnabled=%s;\n", YOVERSION, (network.status == CONNECTED && !config.emptyFS)?"webboard":"", (network.status == CONNECTED)?"player":"ap",
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+             "true"
+#else
+             "false"
+#endif
+    );
     request->send(200, "text/html", netserver.nsBuf);
     return;
   }
   if (strcmp(request->url().c_str(), "/settings.html") == 0 || strcmp(request->url().c_str(), "/update.html") == 0 || strcmp(request->url().c_str(), "/ir.html") == 0){
-    //request->send_P(200, "text/html", index_html);
     AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", index_html);
     response->addHeader("Cache-Control","max-age=31536000");
     request->send(response);
@@ -707,7 +1747,7 @@ void handleIndex(AsyncWebServerRequest * request) {
     Serial.println(request->url());
     request->send(404, "text/plain", "Not found");
     return;
-  } // end if(config.emptyFS)
+  }
 #if defined(HTTP_USER) && defined(HTTP_PASS)
   if(network.status == CONNECTED)
     if (!request->authenticate(HTTP_USER, HTTP_PASS)) {
@@ -719,7 +1759,6 @@ void handleIndex(AsyncWebServerRequest * request) {
       AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", index_html);
       response->addHeader("Cache-Control","max-age=31536000");
       request->send(response);
-      //request->send_P(200, "text/html", index_html); 
     } else request->redirect("/settings.html");
     return;
   }

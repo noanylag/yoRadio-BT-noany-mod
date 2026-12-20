@@ -2,6 +2,7 @@
 #define widgets_h
 #if DSP_MODEL!=DSP_DUMMY
 #include "widgetsconfig.h"
+#include <FS.h>
 
 #ifndef DSP_LCD
   #define CHARWIDTH   6
@@ -30,7 +31,14 @@ class Widget{
     void setAlign(WidgetAlign align){
       _config.align = align;
     }
+    void setColor(uint16_t fgcolor, uint16_t bgcolor){
+      if (_fgcolor == fgcolor && _bgcolor == bgcolor) return;
+      _fgcolor = fgcolor;
+      _bgcolor = bgcolor;
+      if (_active && !_locked) _draw();
+    }
     void setActive(bool act, bool clr=false) { _active = act; if(_active && !_locked) _draw(); if(clr && !_locked) _clear(); }
+
     void lock(bool lck=true) { _locked = lck; if(_locked) _reset(); if(_locked && _active) _clear();  }
     void unlock() { _locked = false; }
     bool locked() { return _locked; }
@@ -74,7 +82,9 @@ class TextWidget: public Widget {
     void setText(const char* txt);
     void setText(int val, const char *format);
     void setText(const char* txt, const char *format);
+    void forceRedraw() { if (_active && !_locked) _draw(); }
     bool uppercase() { return _uppercase; }
+
   protected:
     char *_text;
     char *_oldtext;
@@ -159,23 +169,95 @@ class VuWidget: public Widget {
     using Widget::init;
     void init(WidgetConfig wconf, VUBandsConfig bands, uint16_t vumaxcolor, uint16_t vumincolor, uint16_t bgcolor);
     void loop();
+    void clearArea();
   protected:
     #if !defined(DSP_LCD) && !defined(DSP_OLED)
-      Canvas *_canvas;
+      Canvas *_canvas = nullptr;
     #endif
     VUBandsConfig _bands;
     uint16_t _vumaxcolor, _vumidcolor, _vumincolor;
+    uint32_t _lastDraw;
     void _draw();
     void _clear();
 };
 
+class AnalogVuWidget: public Widget {
+  public:
+    ~AnalogVuWidget() override;
+    void init(uint16_t bgcolor);
+    void loop() override;
+  protected:
+    void _draw() override;
+  private:
+    bool _loadBackground();
+    bool _drawBackground();
+    bool _restoreNeedle(uint8_t channel);
+    void _drawNeedle(uint8_t channel, float level);
+    void _draw6E5C(float level, bool redrawBackground = false);
+    uint16_t* _backgroundPixels = nullptr;
+    uint16_t _eyeRow[512];
+    int16_t _imageLeft, _imageTop;
+    uint16_t _sourceWidth, _sourceHeight, _imageWidth, _imageHeight;
+    int16_t _centerX[2], _centerY[2], _needleX[2], _needleY[2];
+    float _smoothedLevel[2], _drawnLevel[2], _peakMax, _gain;
+    float _eyeGapAngle;
+    uint32_t _lastUpdate;
+    bool _assetReady, _assetLoaded, _needleDrawn[2], _eyeDrawn;
+};
+
+class AnalogClockWidget: public Widget {
+  public:
+    ~AnalogClockWidget() override;
+    void init(uint16_t bgcolor);
+    void draw(bool force = false);
+  protected:
+    void _draw() override;
+  private:
+    struct HandGeom {
+      float ux, uy;
+      float nx, ny;
+      float length;
+      float tailLen;
+      float baseHalfW;
+      float tipHalfW;
+      int16_t minX, minY, maxX, maxY;
+      bool valid;
+    };
+    bool _loadBackground();
+    bool _drawBackground();
+    void _drawFallbackDial();
+    uint16_t _dialPixel(int16_t screenX, int16_t screenY) const;
+    void _computeHandGeom(float angleRad, float length, float tailLen,
+                          float baseHalfW, float tipHalfW, HandGeom& out) const;
+    static float _handCoverage(float px, float py, float cx, float cy, const HandGeom& hand);
+    void _renderDirtyRect(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
+                          const HandGeom& hourHand, const HandGeom& minHand,
+                          const HandGeom& secHand);
+    uint16_t* _backgroundPixels = nullptr;
+    uint16_t _rowBuf[512];
+    int16_t _imageLeft, _imageTop;
+    uint16_t _sourceWidth, _sourceHeight, _imageWidth, _imageHeight;
+    float _centerX, _centerY, _scale;
+    HandGeom _hourHand, _minHand, _secHand;
+    int _drawnHour, _drawnMin, _drawnSec;
+    bool _assetReady, _assetLoaded, _handsDrawn;
+    uint8_t _revealStep = 8;
+    uint32_t _lastRevealMs = 0;
+};
+
+
 class NumWidget: public TextWidget {
   public:
     using Widget::init;
+    ~NumWidget();
     void init(WidgetConfig wconf, uint16_t buffsize, bool uppercase, uint16_t fgcolor, uint16_t bgcolor);
     void setText(const char* txt);
     void setText(int val, const char *format);
   protected:
+#ifdef PSFBUFFER
+    psFrameBuffer* _fb = nullptr;
+    uint16_t _fbLeft = 0;
+#endif
     void _getBounds();
     void _draw();
 };
@@ -201,27 +283,72 @@ class ProgressWidget: public TextWidget {
     bool _checkDelay(int m, uint32_t &tstamp);
 };
 
+class BluetoothWidget: public Widget {
+  public:
+    void init(uint16_t fgcolor, uint16_t bgcolor);
+    void loop() override;
+    void resetActivityBlink();
+  protected:
+    void _draw();
+  private:
+    void setBackgroundVisible(bool visible);
+    bool _backgroundVisible = true;
+    bool _activityBlinking = false;
+    uint32_t _activityStart = 0;
+};
+
 class ClockWidget: public Widget {
   public:
     using Widget::init;
     void init(WidgetConfig wconf, uint16_t fgcolor, uint16_t bgcolor);
+    bool isAtPosition(MoveConfig mv) const {
+      return mv.width >= 0 && _moved && _config.left == mv.x && _config.top == mv.y &&
+             (mv.width == 0 || _width == mv.width);
+    }
+    void moveTo(MoveConfig mv){
+      if(mv.width < 0 || isAtPosition(mv)) return;
+      Widget::moveTo(mv);
+    }
     void draw(bool force=false);
+    void clearDate();
     uint8_t textsize(){ return _config.textsize; }
     void clear(){ _clearClock(); }
     inline uint16_t dateSize(){ return _space+ _dateheight; }
     inline uint16_t clockWidth(){ return _clockwidth; }
+
+    // ==== ДОБАВЛЕНО ====
+    // Смена позиции часов БЕЗ вызова Widget::moveTo(), а значит без _clear()/_reset()/_draw().
+    // Нужно, чтобы не инвертировать лишний раз поле dots в ClockWidget::_printClock()
+    // (иначе мигание двоеточия ускоряется в разы).
+    // При первом вызове сохраняет исходную позицию в _backMove, чтобы moveBack()
+    // корректно восстановил положение часов при выходе из скринсейвера.
+    inline void setPositionNoRedraw(uint16_t left, uint16_t top){
+      if(!_moved){
+        _backMove.x     = _config.left;
+        _backMove.y     = _config.top;
+        _backMove.width = _width;
+        _moved = true;
+      }
+      _clockleft  = left;
+      _config.top = top;
+    }
+    // ===================
+
   private:
   #ifndef DSP_LCD
     Adafruit_GFX &getRealDsp();
   #endif
   protected:
     char  _timebuffer[20]="00:00";
-    char _tmp[30], _datebuf[30];
+    char _tmp[30], _datebuf[30] = "";
     uint8_t _superfont;
     uint16_t _clockleft, _clockwidth, _timewidth, _dotsleft, _linesleft;
     uint8_t  _clockheight, _timeheight, _dateheight, _space;
     uint16_t _forceflag = 0;
     bool dots = true;
+	    uint8_t _revealStep = 8;
+    uint32_t _lastRevealMs = 0;
+
     bool _fullclock;
     psFrameBuffer* _fb=nullptr;
     void _draw();
@@ -236,6 +363,7 @@ class ClockWidget: public Widget {
     void _begin();
 };
 
+
 class BitrateWidget: public Widget {
   public:
     BitrateWidget() {}
@@ -245,6 +373,8 @@ class BitrateWidget: public Widget {
     void init(BitrateConfig bconf, uint16_t fgcolor, uint16_t bgcolor);
     void setBitrate(uint16_t bitrate);
     void setFormat(BitrateFormat format);
+    void _reset() override; // <--- ПЕРЕНЕСИТЕ СЮДА (в секцию public)
+
   protected:
     BitrateFormat _format;
     char _buf[6];
@@ -254,6 +384,8 @@ class BitrateWidget: public Widget {
     void _clear();
     void _charSize(uint8_t textsize, uint8_t& width, uint16_t& height);
 };
+
+
 
 class PlayListWidget: public Widget {
   public:
@@ -274,7 +406,3 @@ class PlayListWidget: public Widget {
 
 #endif
 #endif
-
-
-
-

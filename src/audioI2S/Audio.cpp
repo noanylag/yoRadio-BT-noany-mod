@@ -777,7 +777,9 @@ bool Audio::connecttohost(const char* host, const char* user, const char* pwd) {
     }
 
     timestamp = millis();
-    m_client->setTimeout(m_f_ssl ? m_timeout_ms_ssl : m_timeout_ms);
+    const uint16_t connectTimeoutMs = m_f_ssl ? m_timeout_ms_ssl : m_timeout_ms;
+    m_client->setTimeout(connectTimeoutMs);
+    m_client->setConnectionTimeout(connectTimeoutMs);
 
     info(*this, evt_info, "connect to: \"{}\" on port {} path \"/{}\"", hwoe.get(), port, path.get());
     res = m_client->connect(hwoe.get(), port);
@@ -4122,7 +4124,7 @@ void Audio::processLocalFile() {
     }
 
     m_prlf.availableBytes = min(InBuff.writeSpace(), (size_t)(m_audioFileSize - m_audioFilePosition));
-    m_prlf.bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_prlf.availableBytes, (uint32_t)UINT16_MAX));
+    m_prlf.bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_prlf.availableBytes, (uint32_t)4096));
     if (m_prlf.bytesAddedToBuffer > 0) { InBuff.bytesWritten(m_prlf.bytesAddedToBuffer); }
     if (m_audioDataSize && m_audioFilePosition >= m_audioDataSize) {
         if (!m_f_allDataReceived) m_f_allDataReceived = true;
@@ -4145,7 +4147,10 @@ void Audio::processLocalFile() {
                 m_f_running = false;
                 goto exit;
             }
-            if (InBuff.bufferFilled() > m_prlf.maxFrameSize || (InBuff.bufferFilled() == m_audioFileSize) || m_f_allDataReceived) { // at least one complete frame or the file is smaller
+            const bool enoughHeaderData = m_codec == CODEC_AAC
+                ? InBuff.bufferFilled() > 127
+                : InBuff.bufferFilled() > m_prlf.maxFrameSize;
+            if (enoughHeaderData || (InBuff.bufferFilled() == m_audioFileSize) || m_f_allDataReceived) { // at least one complete frame or the file is smaller
                 InBuff.bytesWasRead(readAudioHeader(InBuff.readSpace()));
             }
             if (m_controlCounter == 100) {
@@ -4337,7 +4342,10 @@ void Audio::processWebFile() {
                 m_f_running = false;
                 goto exit;
             }
-            if (InBuff.bufferFilled() > m_pwf.maxFrameSize || (InBuff.bufferFilled() == m_audioFileSize) || m_f_allDataReceived) { // at least one complete frame or the file is smaller
+            const bool enoughHeaderData = m_codec == CODEC_AAC
+                ? InBuff.bufferFilled() > 127
+                : InBuff.bufferFilled() > m_pwf.maxFrameSize;
+            if (enoughHeaderData || (InBuff.bufferFilled() == m_audioFileSize) || m_f_allDataReceived) { // at least one complete frame or the file is smaller
                 InBuff.bytesWasRead(readAudioHeader(InBuff.readSpace()));
             }
             if (m_controlCounter == 100) {
@@ -5922,6 +5930,51 @@ exit:
     m_f_I2S_init = result;
     return m_f_I2S_init;
 }
+
+void Audio::suspendI2S(uint8_t BCLK, uint8_t LRC, uint8_t DOUT) {
+    if (!m_f_I2S_init) return;
+    xSemaphoreTake(mutex_audioTask, portMAX_DELAY);
+        m_f_I2S_init = false;
+    I2Sstop();
+    if (m_i2s_tx_handle != nullptr) {
+        i2s_channel_disable(m_i2s_tx_handle);
+        i2s_del_channel(m_i2s_tx_handle);
+        m_i2s_tx_handle = nullptr;
+    }
+
+    gpio_reset_pin((gpio_num_t)BCLK);
+    gpio_reset_pin((gpio_num_t)LRC);
+    gpio_reset_pin((gpio_num_t)DOUT);
+    gpio_set_direction((gpio_num_t)BCLK, GPIO_MODE_INPUT);
+    gpio_set_direction((gpio_num_t)LRC,  GPIO_MODE_INPUT);
+    gpio_set_direction((gpio_num_t)DOUT, GPIO_MODE_INPUT);
+    xSemaphoreGive(mutex_audioTask);
+}
+
+void Audio::resumeI2S(uint8_t BCLK, uint8_t LRC, uint8_t DOUT, int8_t MCLK) {
+    if (m_f_I2S_init) return;
+    xSemaphoreTake(mutex_audioTask, portMAX_DELAY);
+    gpio_reset_pin((gpio_num_t)BCLK);
+    gpio_reset_pin((gpio_num_t)LRC);
+    gpio_reset_pin((gpio_num_t)DOUT);
+    if (i2s_config()) {
+        i2s_std_gpio_config_t gpio_cfg = {};
+        gpio_cfg.bclk = (gpio_num_t)BCLK;
+        gpio_cfg.din  = (gpio_num_t)I2S_GPIO_UNUSED;
+        gpio_cfg.dout = (gpio_num_t)DOUT;
+        gpio_cfg.mclk = (gpio_num_t)MCLK;
+        gpio_cfg.ws   = (gpio_num_t)LRC;
+                i2s_channel_reconfig_std_gpio(m_i2s_tx_handle, &gpio_cfg);
+        reconfigI2S(); // Восстанавливает частоту дискретизации (44100/48000) и включает I2Sstart()
+        m_f_i2s_channel_enabled = true;
+        m_f_I2S_init = true;
+    }
+    xSemaphoreGive(mutex_audioTask);
+}
+
+
+
+
 //*************************************************************************************************************
 uint32_t Audio::getFileSize() { // returns the size of webfile or local file
     if (!m_audiofile) {
@@ -6373,7 +6426,7 @@ void Audio::calculateVUlevel(int32_t* sample) { // Envelope-Follower
 }
 //*************************************************************************************************************
 uint16_t Audio::getVUlevel() {
-    if(!config.store.vumeter) return 0;
+    if(!config.store.vumeter && !(config.store.screensaverPlayingVu && config.isScreensaver)) return 0;
     if (!m_f_running) return 0;
 //    AUDIO_LOG_DEBUG("{}", m_vu_items.left);
     // avg 0 ... 255                                                                                  MSB          LSB
@@ -7272,6 +7325,11 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
             if (offset < 0) return fail();
             break;
 
+        case CODEC_AAC:
+            offset = aac_correctResumeFilePos();
+            if (offset < 0) return fail();
+            break;
+
         case CODEC_FLAC:
             offset = flac_correctResumeFilePos();
             if (offset < 0) return fail();
@@ -7514,6 +7572,32 @@ int32_t Audio::mp3_correctResumeFilePos() {
     }
     // AUDIO_LOG_INFO("found sync word at {}  sync1 = 0x{:02X}, sync2 = 0x{;02X}", readPtr - pos, *readPtr, *(readPtr + 1));
     return sumSteps; // return the position of the first byte of the frame
+}
+//*************************************************************************************************************
+int32_t Audio::aac_correctResumeFilePos() {
+    uint8_t* data = InBuff.getReadPtr();
+    const size_t available = InBuff.readSpace();
+    if (available < 7) return -1;
+
+    for (size_t i = 0; i + 7 <= available; ++i) {
+        if (data[i] != 0xFF || (data[i + 1] & 0xF6) != 0xF0) continue;
+
+        const uint8_t samplingFrequencyIndex = (data[i + 2] >> 2) & 0x0F;
+        const size_t headerSize = (data[i + 1] & 0x01) ? 7 : 9;
+        const size_t frameLength = ((data[i + 3] & 0x03) << 11) |
+                                   (data[i + 4] << 3) |
+                                   ((data[i + 5] & 0xE0) >> 5);
+        if ((data[i + 1] & 0x06) != 0 || samplingFrequencyIndex > 12 ||
+            frameLength < headerSize || i + frameLength > available) continue;
+
+        const size_t nextFrame = i + frameLength;
+        if (nextFrame + 1 < available &&
+            (data[nextFrame] != 0xFF ||
+             (data[nextFrame + 1] & 0xF6) != 0xF0)) continue;
+        return static_cast<int32_t>(i);
+    }
+
+    return -1;
 }
 //*************************************************************************************************************
 int32_t Audio::wav_correctResumeFilePos() {

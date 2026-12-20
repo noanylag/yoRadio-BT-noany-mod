@@ -1,57 +1,56 @@
-#ifndef _my_theme_h
-#define _my_theme_h
+#ifndef mytheme_h
+#define mytheme_h
 
 /*
-    Theming of color displays
-    DSP_ST7735, DSP_ST7789, DSP_ILI9341, DSP_GC9106, DSP_ILI9225, DSP_ST7789_240
-    ***********************************************************************
-    *    !!! This file must be in the root directory of the sketch !!!    *
-    ***********************************************************************
-    Uncomment (remove double slash //) from desired line to apply color
-    Exsample Color Table: https://colorscheme.ru/html-colors.html
-*/
+ * Тема "6Е5С Magic Eye" для круглого дисплея GC9A01A
+ * Формат цветов: R, G, B (0..255)
+ */
 #define ENABLE_THEME
 #ifdef  ENABLE_THEME
 
-/*-----------------------------------------------------------------------------------------------*/
-/*       | COLORS             |   values (0-255)  |                                              */
-/*       | color name         |    R    G    B    |                                              */
-/*-----------------------------------------------------------------------------------------------*/
-#define COLOR_BACKGROUND     0,  0,  0
-#define COLOR_STATION_NAME   106,  255,  185      //77,  255,  255
-#define COLOR_STATION_BG    0,  0,  0
-#define COLOR_STATION_FILL    0,  0,  0
-#define COLOR_SNG_TITLE_1    255,  122,  0
-#define COLOR_SNG_TITLE_2    255,  255,  0
-#define COLOR_WEATHER    255,  0,  216
-#define COLOR_VU_MAX    255,  0,  0
-#define COLOR_VU_MIN  0,  255,  0
-//#define COLOR_CLOCK    255,  255,  255
-#define COLOR_CLOCK  254,241,0   //77,  255,  255 //255, 115, 132  //(255,85,99)
-//#define COLOR_CLOCK    255,62,62
-#define COLOR_CLOCK_BG   0,  0,  0
-#define COLOR_SECONDS    254,241,0
-#define COLOR_DAY_OF_W    255,  255,  0
-#define COLOR_DATE    255,  255,  0
-#define COLOR_BUFFER    157,  171,  251
-#define COLOR_IP    144, 198, 255  //165, 162, 132 //144, 198, 255 //41,  189,  207
-#define COLOR_RSSI   144, 198, 255 //0,  148,  255
-#define COLOR_VOLBAR_OUT    255,  0,  0
-#define COLOR_VOLBAR_IN    255,  255,  0
-#define COLOR_DIGITS    231,  211,  90
-#define COLOR_BITRATE    0,  255,  0   // 106,  255,  185  //#define COLOR_DIVIDER    0,  255,  0
-//#define COLOR_BITRATE    231,  163,  146
-#define COLOR_HEAP    255, 168, 162
-#define COLOR_PL_CURRENT    0, 0, 0
-//#define COLOR_PL_CURRENT_BG    91, 118, 255  /136,231,92
-#define COLOR_PL_CURRENT_BG    111,231,71
-#define COLOR_PL_CURRENT_FILL    149,231,159
-#define COLOR_PLAYLIST_0    255, 255, 255
-#define COLOR_PLAYLIST_1    255, 255, 255
-#define COLOR_PLAYLIST_2    255, 255, 255
-#define COLOR_PLAYLIST_3    255, 255, 255
-#define COLOR_PLAYLIST_4    255, 255, 255
-#define COLOR_VOLUME_VALUE    254, 241, 0    
+/* --- Базовые цвета экрана --- */
+#define COLOR_BACKGROUND        0,   0,   0     // Глубокий чёрный экран
+#define COLOR_STATION_NAME      100, 255, 80    // Ярко-салатовый (название станции, как перехлёст 6Е5С)
+#define COLOR_STATION_BG        0,   36,  8     // Тёмно-изумрудная подложка заголовка
+#define COLOR_STATION_FILL      0,   36,  8     // Заливка заголовка
+#define COLOR_SNG_TITLE_1       0,   255, 50    // Насыщенный изумрудный (исполнитель)
+#define COLOR_SNG_TITLE_2       0,   170, 35    // Мягкий зелёный люминофор (название трека)
+#define COLOR_WEATHER           0,   145, 30    // Приглушённый зелёный (погода)
 
-#endif  /* #ifdef  ENABLE_THEME */
-#endif  /* #define _my_theme_h  */
+
+/* --- Индикатор уровня (VU-метр на главном экране) --- */
+#define COLOR_VU_MAX            165, 25,  15    // Приглушённый тёплый красный (цвет нити накала / перегрузки)
+#define COLOR_VU_MID            0,   255, 50    // Основной ярко-изумрудный люминофор
+#define COLOR_VU_MIN            0,   110, 20    // Спокойное тёмно-зелёное свечение
+
+
+/* --- Часы, дата и служебные элементы --- */
+#define COLOR_CLOCK             100, 255, 80    // Яркие изумрудно-салатовые цифры часов
+#define COLOR_CLOCK_BG          0,   32,  6     // Тёмно-зелёный контур неактивных сегментов
+#define COLOR_SECONDS           0,   185, 38    // Секунды
+#define COLOR_DAY_OF_W          0,   200, 42    // День недели
+#define COLOR_DATE              0,   145, 30    // Дата
+#define COLOR_DIVIDER           0,   75,  15    // Тонкие разделительные линии (как траверсы лампы)
+
+/* --- Прогресс-бар громкости, буфер и сеть --- */
+#define COLOR_VOLBAR_OUT        0,   145, 30    // Рамка шкалы громкости
+#define COLOR_VOLBAR_IN         0,   255, 50    // Заполнение шкалы громкости
+#define COLOR_BUFFER            0,   110, 20    // Полоса аудиобуфера
+#define COLOR_IP                0,   95,  18    // IP-адрес
+#define COLOR_RSSI              0,   185, 38    // Уровень сигнала Wi-Fi
+#define COLOR_BITRATE           0,   200, 42    // Битрейт и кодек
+#define COLOR_VOLUME_VALUE      100, 255, 80    // Цифры громкости
+#define COLOR_DIGITS            100, 255, 80    // Крупные цифры при регулировке
+
+/* --- Плейлист --- */
+#define COLOR_PL_CURRENT        0,   0,   0     // Чёрный текст выбранной станции (инверсия)
+#define COLOR_PL_CURRENT_BG     0,   255, 50    // Яркая изумрудная полоса выделения
+#define COLOR_PL_CURRENT_FILL   0,   255, 50
+#define COLOR_PLAYLIST_0        0,   200, 42    // Ближние пункты списка
+#define COLOR_PLAYLIST_1        0,   160, 32
+#define COLOR_PLAYLIST_2        0,   120, 24
+#define COLOR_PLAYLIST_3        0,   85,  16
+#define COLOR_PLAYLIST_4        0,   50,  10    // Дальние пункты списка (затухание в темноту)
+
+#endif // ENABLE_THEME
+#endif
