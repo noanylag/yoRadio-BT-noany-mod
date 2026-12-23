@@ -8,6 +8,7 @@
 #include "network.h"
 #include "netserver.h"
 #include "timekeeper.h"
+volatile bool waitingForPlayerExitFade = false;
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
 #include "../bt/bt_bridge.h"
 #endif
@@ -420,7 +421,7 @@ extern void startBlankWakeup();
   extern void cancelEyeTransition();
   static bool waitingForEyeFade = false;
   static displayMode_e pendingFadeMode = SCREENSAVER;
-  volatile bool waitingForPlayerExitFade = false;
+  //volatile bool waitingForPlayerExitFade = false;
 
 #endif
 
