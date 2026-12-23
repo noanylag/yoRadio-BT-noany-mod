@@ -81,9 +81,9 @@ void audio_info(Audio::msg_t m) {
     {
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
       if (btBridge.isSource()) {
-        const char* srPtr = strstr(msg, "SampleRate=");
+        const char* srPtr = strstr(msg, "SampleRate (Hz): ");
         if (srPtr) {
-          uint32_t sr = (uint32_t)atoi(srPtr + 11);
+          uint32_t sr = (uint32_t)atoi(srPtr + 17);
           static uint32_t s_lastBtSr = 0;
           if (sr >= 8000 && sr <= 96000 && sr != s_lastBtSr) {
             s_lastBtSr = sr;
@@ -92,6 +92,7 @@ void audio_info(Audio::msg_t m) {
         }
       }
 #endif
+
       // Распознавание формата
       if (strstr(msg, "MPEG-1 Layer III") != nullptr) config.setBitrateFormat(BF_MP3);
       else if (strstr(msg, "MP3") != nullptr) config.setBitrateFormat(BF_MP3);

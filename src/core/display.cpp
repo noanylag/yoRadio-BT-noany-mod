@@ -706,9 +706,28 @@ if (newmode == VOL) {
 
 }
 
-  if (newmode == LOST)      _showDialog(LANG::const_DlgLost);
-  if (newmode == UPDATING)  _showDialog(LANG::const_DlgUpdate);
+    if (newmode == LOST)      _showDialog(LANG::const_DlgLost);
+  if (newmode == UPDATING) {
+    if (netserver.explorerMode) {
+      _showDialog("EXPLORER");
+      #if !defined(DSP_LCD) && !defined(DSP_OLED)
+        // Рисуем значок папки проводника по центру круглого экрана
+        const int16_t cx = dsp.width() / 2;
+        const int16_t cy = dsp.height() / 2 + 12;
+        const uint16_t colTab  = 0xFD20; // тёплый янтарный для корешка папки
+        const uint16_t colBody = 0xFFE0; // яркий жёлтый для папки
+        const uint16_t colEdge = 0xC618; // светлая окантовка
+        dsp.fillRoundRect(cx - 34, cy - 26, 28, 10, 3, colTab);
+        dsp.fillRoundRect(cx - 36, cy - 20, 72, 46, 6, colBody);
+        dsp.drawRoundRect(cx - 36, cy - 20, 72, 46, 6, colEdge);
+        dsp.fillRect(cx - 35, cy - 12, 70, 3, 0xE580);
+      #endif
+    } else {
+      _showDialog(LANG::const_DlgUpdate);
+    }
+  }
   if (newmode == SLEEPING)  _showDialog("SLEEPING");
+
   if (newmode == SDCHANGE)  _showDialog(LANG::const_waitForSD);
   if (newmode == INFO || newmode == SETTINGS || newmode == TIMEZONE || newmode == WIFI) _showDialog(LANG::const_DlgNextion);
   if (newmode == NUMBERS) _showDialog("");

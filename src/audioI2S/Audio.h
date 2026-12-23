@@ -174,9 +174,18 @@ class Audio {
 //    uint8_t          getVolumeSteps();
 //    void             setVolume(uint8_t vol, uint8_t curve = 0);
 //    void             setVolumeCurve(VolumeCurveFn curve);
-    void             setVolume(uint8_t vol);
+            void             setVolume(uint8_t vol);
+        void             snapVolumeZero() {
+        m_audio_items.volume = 0;
+        m_audio_items.cur_volume = 0.0f;
+        m_audio_items.limiter[LEFTCHANNEL] = 0.0f;
+        m_audio_items.limiter[RIGHTCHANNEL] = 0.0f;
+    }
+
+
     uint8_t          getVolume();
     void             setMute(bool mute);
+
     bool             getMute();
     int32_t          getI2sPort();
     uint32_t         getFileSize();

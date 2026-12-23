@@ -84,8 +84,13 @@ void Config::init() {
   #endif
 #endif
 
-    // --- читаем конфиг из EEPROM ---
+        // --- читаем конфиг из EEPROM ---
   eepromRead(EEPROM_START, store);
+  if (store.abuff < 16) store.abuff = 16;
+  if (store.btSinkVolume == 0 || store.btSinkVolume > 254) store.btSinkVolume = 80;
+  if (store.btSpkVolume == 0 || store.btSpkVolume > 254) store.btSpkVolume = 60;
+
+
 #ifdef USE_USB_HOST
 
   sdman.setUSBMode(store.usbHostMode);
@@ -371,11 +376,21 @@ void Config::executePendingChangeMode(int newmode, uint8_t sdAttempts){
     if(network.status==SDREADY && sdman.ready) ESP.restart();
     sdman.stop();
   }
-  if(!_bootDone) return;
+    if(!_bootDone) return;
   initPlaylistMode();
-  if (pir) player.sendCommand({PR_PLAY, getMode()==PM_WEB?store.lastStation:store.lastSdStation});
+  if (pir) {
+    player.sendCommand({PR_PLAY, getMode()==PM_WEB?store.lastStation:store.lastSdStation});
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+    if (btBridge.isSource()) {
+      uint32_t sr = player.getSampleRate();
+      if (sr < 8000 || sr > 96000) sr = 44100;
+      btBridge.sendI2SFormat(sr, 32, 2);
+    }
+#endif
+  }
   
   netserver.requestOnChange(GETINDEX, 0);
+
   screensaverTicks = SCREENSAVERSTARTUPDELAY; screensaverPlayingTicks = SCREENSAVERSTARTUPDELAY;
   display.resetQueue();
   display.putRequest(NEWMODE, PLAYER);
@@ -397,23 +412,86 @@ void Config::executePendingChangeMode(int newmode, uint8_t sdAttempts){
 static bool s_wasPlayingBeforeBt = false;
 static bool s_btOffSent = false;
 static uint8_t s_savedRadioVolume = 255;
+static uint8_t s_pendingRadioFadeVol = 255;
+static bool s_btSpeakerVolumeActive = false;
+
+
+void Config::onBtSpeakerActiveChanged(bool active) {
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if (bluetoothActive) {
+    s_btSpeakerVolumeActive = false;
+    return;
+  }
+  if (s_btSpeakerVolumeActive == active) return;
+  s_btSpeakerVolumeActive = active;
+  if (active) {
+    // Сохраняем громкость встроенного динамика
+    s_savedRadioVolume = store.volume;
+    uint8_t spkVol = (store.btSpkVolume > 0 && store.btSpkVolume <= 254) ? store.btSpkVolume : 60;
+    if (player.isRunning()) {
+      // Без прыжка вверх: сразу ставим 0 и запускаем плавный подъём до spkVol
+      player.snapVolumeZero();
+      setVolume(0);
+      btBridge.triggerSourceFadeInTo(spkVol);
+    } else {
+      setVolume(spkVol);
+    }
+  } else {
+    // Запоминаем громкость колонки и плавно возвращаем громкость встроенного динамика
+    store.btSpkVolume = store.volume;
+    saveConfig();
+    if (s_savedRadioVolume != 255) {
+      uint8_t targetRadioVol = s_savedRadioVolume;
+      s_savedRadioVolume = 255;
+      if (player.isRunning()) {
+        player.snapVolumeZero();
+        setVolume(0);
+        btBridge.triggerFadeInTo(targetRadioVol);
+      } else {
+        setVolume(targetRadioVol);
+        player.setVol(targetRadioVol);
+      }
+    }
+  }
+#else
+  (void)active;
+#endif
+}
+
 
 void Config::setBluetoothMode(bool active){
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
   if(bluetoothActive == active) return;
   player.setOutputPins(false, active);
   if(active) {
-    s_savedRadioVolume = store.volume;
+    if (s_btSpeakerVolumeActive) {
+      store.btSpkVolume = store.volume;
+      s_btSpeakerVolumeActive = false;
+    } else {
+      s_savedRadioVolume = store.volume;
+    }
+    uint8_t sinkVol = (store.btSinkVolume > 0 && store.btSinkVolume <= 254) ? store.btSinkVolume : 80;
+    setVolume(sinkVol);
     s_wasPlayingBeforeBt = player.isRunning() || (config.store.smartstart == 1);
     memset(station.title, 0, BUFLEN);
     player.sendCommand({PR_STOP_BT, 0});
-  } else {
+    } else {
+    store.btSinkVolume = store.volume;
+    saveConfig();
+    s_wasPlayingBeforeBt = player.isRunning() || (config.store.smartstart == 1) || s_wasPlayingBeforeBt;
     if (s_savedRadioVolume != 255) {
-      setVolume(s_savedRadioVolume);
+      if (s_wasPlayingBeforeBt) {
+        s_pendingRadioFadeVol = s_savedRadioVolume;
+        player.snapVolumeZero();
+        setVolume(0);
+      } else {
+        setVolume(s_savedRadioVolume);
+      }
       s_savedRadioVolume = 255;
     }
 
     s_btOffSent = false;
+
     if (btBridge.state().status.play == JBT_PLAY_PLAYING) {
       btBridge.sendKey(JBT_KEY_PAUSE);
     }
@@ -423,6 +501,7 @@ void Config::setBluetoothMode(bool active){
     }
     setTitle(s_wasPlayingBeforeBt ? LANG::const_PlConnect : LANG::const_PlStopped);
   }
+
 
   bluetoothActive = active;
   _bluetoothTransitionStart = millis();
@@ -436,8 +515,9 @@ void Config::setBluetoothMode(bool active){
 }
 
 void Config::loopBluetooth(){
-  btBridge.loop();
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  btBridge.loop();
+
   const bluetoothTransition_e transition = _bluetoothTransition;
 
   if(transition == BT_IDLE) return;
@@ -458,14 +538,23 @@ void Config::loopBluetooth(){
       btBridge.setMode(store.btSourceEnabled ? JBT_MODE_SOURCE : JBT_MODE_OFF);
       s_btOffSent = true;
     }
-    if (elapsed < 320UL) return;
+        if (elapsed < 320UL) return;
     player.sendCommand({PR_RESTORE_I2S, 0});
-    player.setVol(store.volume);
     if (s_wasPlayingBeforeBt) {
+      uint8_t fadeTarget = (s_pendingRadioFadeVol != 255) ? s_pendingRadioFadeVol : store.volume;
+      s_pendingRadioFadeVol = 255;
+      player.snapVolumeZero();
+      setVolume(0);
       player.sendCommand({PR_PLAY, lastStation()});
-    } else if (MUTE_PIN != 255) {
-      digitalWrite(MUTE_PIN, MUTE_LOCK ? !MUTE_VAL : MUTE_VAL);
+      btBridge.triggerFadeInTo(fadeTarget);
+    } else {
+      s_pendingRadioFadeVol = 255;
+      player.setVol(store.volume);
+      if (MUTE_PIN != 255) {
+        digitalWrite(MUTE_PIN, MUTE_LOCK ? !MUTE_VAL : MUTE_VAL);
+      }
     }
+
     if (store.btSourceEnabled) {
       uint32_t sr = player.getSampleRate();
       if (sr < 8000 || sr > 96000) sr = 44100;
@@ -494,14 +583,23 @@ void Config::toggleBluetooth(){
     setBluetoothMode(true);
     return;
   }
-  setBluetoothMode(false);
-#ifdef USE_SD
-  if(getMode() != PM_WEB && SDC_CS != 255 && sdman.ready) changeMode(PM_WEB);
+#if defined(USE_SD) || defined(USE_USB_HOST)
+  if(getMode() != PM_WEB) {
+    store.play_mode = PM_WEB;
+    saveValue(&store.play_mode, (uint8_t)PM_WEB, true, true);
+    sdPlaylistSelectMode = false;
+    _SDplaylistFS = &SPIFFS;
+    if (sdman.ready) sdman.stop();
+    initPlaylistMode();
+    display.putRequest(NEWSTATION);
+  }
 #endif
-  display.putRequest(NEWMODE, PLAYER);
+  setBluetoothMode(false);
+  netserver.requestOnChange(GETINDEX, 0);
   netserver.requestOnChange(GETPLAYERMODE, 0);
 #endif
 }
+
 
 void Config::cycleSource(){
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
@@ -686,8 +784,11 @@ void Config::initPlaylistMode(){
 
 void Config::_initHW(){
   loadTheme();
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
   btBridge.init();
+#endif
   #if IR_PIN!=255
+
 
 
   eepromRead(EEPROM_START_IR, ircodes);
@@ -1249,7 +1350,7 @@ void Config::setDefaults() {
   strlcpy(store.weatherlat,"55.7512", 10);
   strlcpy(store.weatherlon,"37.6184", 10);
   strlcpy(store.weatherkey,"", WEATHERKEY_LENGTH);
-  store.btSourceEnabled = 0;
+  //store.btSourceEnabled = 0;
   store.lastSdStation = 0;
   store.lastSdPlaylist = 0;
   store.sdsnuffle = false;
@@ -1395,8 +1496,35 @@ void Config::saveIR(){
 #endif
 
 void Config::saveVolume(){
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if (bluetoothActive) {
+    store.btSinkVolume = store.volume;
+    if (s_savedRadioVolume != 255) {
+      uint8_t activeVol = store.volume;
+      store.volume = s_savedRadioVolume;
+      saveConfig();
+      store.volume = activeVol;
+    } else {
+      saveConfig();
+    }
+    return;
+  }
+  if (s_btSpeakerVolumeActive) {
+    store.btSpkVolume = store.volume;
+    if (s_savedRadioVolume != 255) {
+      uint8_t activeVol = store.volume;
+      store.volume = s_savedRadioVolume;
+      saveConfig();
+      store.volume = activeVol;
+    } else {
+      saveConfig();
+    }
+    return;
+  }
+#endif
   saveValue(&store.volume, store.volume, true, true);
 }
+
 
 uint8_t Config::setVolume(uint8_t val) {
   store.volume = val;

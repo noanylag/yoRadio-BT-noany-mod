@@ -93,12 +93,15 @@ struct nsRequestParams_t
 
 class NetServer {
   public:
-    import_e importRequest;
+       import_e importRequest;
     bool resumePlay;
     volatile bool sdReindexPending = false;
     volatile bool sdReindexRunning = false;
     volatile uint8_t sdReindexClientId = 0;
-        char chunkedPathBuffer[BUFLEN];
+    volatile bool explorerMode = false;
+
+    char chunkedPathBuffer[BUFLEN];
+
 
     char nsBuf[BUFLEN], nsBuf2[BUFLEN];
   public:

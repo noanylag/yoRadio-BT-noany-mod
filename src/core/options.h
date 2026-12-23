@@ -335,12 +335,16 @@ The connection tables are located here https://github.com/e2002/yoradio#connecti
 #if POWER_BUTTON_PIN != 255 && POWER_BUTTON_PIN == POWER_PIN
   #error "POWER_BUTTON_PIN and POWER_PIN must use different GPIOs"
 #endif
+#ifndef BLUETOOTH_ENABLED
+  #define BLUETOOTH_ENABLED false
+#endif
 #ifndef BLUETOOTH_ACTIVITY_MODE
   #define BLUETOOTH_ACTIVITY_MODE 1
 #endif
 #if BLUETOOTH_ACTIVITY_MODE < 1 || BLUETOOTH_ACTIVITY_MODE > 2
   #error "BLUETOOTH_ACTIVITY_MODE must be 1 or 2"
 #endif
+
 #if MUTE_BT_DELAY < 0 || MUTE_BT_DELAY > 60
   #error "MUTE_BT_DELAY must be between 0 and 60 seconds"
 #endif

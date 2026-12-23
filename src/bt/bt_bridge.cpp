@@ -31,7 +31,12 @@ void BtBridge::_greet() {
     jbt_put_tlv_string(&w, JBT_TAG_NAME, config.store.mdnsname);
     _sendFrame(JBT_MSG_SET_NAME, payload, w.length);
 
-        if (_wantedMode == JBT_MODE_OFF && config.store.btSourceEnabled && !config.bluetoothActive) {
+    uint8_t busCfg[2] = { (uint8_t)JBT_SINK_BUS_DRIVE, 32 };
+    _sendFrame(JBT_MSG_BUS, busCfg, sizeof(busCfg));
+    delay(10);
+
+    if (_wantedMode == JBT_MODE_OFF && config.store.btSourceEnabled && !config.bluetoothActive) {
+
         _wantedMode = JBT_MODE_SOURCE;
     }
     if (_wantedMode != JBT_MODE_OFF) {
@@ -60,7 +65,7 @@ void BtBridge::loop() {
     }
 
     uint32_t now = millis();
-    if (_alive && (now - _lastHeardMs > 6500)) {
+    if (_alive && (now - _lastHeardMs > 15000)) {
         _alive = false;
         bt_link_model_init(&_state);
         _pendingPinsUpdate = true;
@@ -69,40 +74,95 @@ void BtBridge::loop() {
     }
 
     if ((_pendingWsStatus || _pendingPinsUpdate) && (uint32_t)(now - _pendingUpdateMs) >= 100UL) {
-                if (_pendingPinsUpdate) {
+                                      if (_pendingPinsUpdate) {
             _pendingPinsUpdate = false;
+            const bool muteForBt = isSource() && (_state.status.connection == JBT_CONN_CONNECTED);
+            config.onBtSpeakerActiveChanged(muteForBt);
+
+
+
+
             if (!config.bluetoothActive && MUTE_PIN != 255) {
-                const bool muteForBt = isSource() && (_state.status.connection == JBT_CONN_CONNECTED);
-                const bool activePlay = player.isRunning() && !muteForBt;
-                const bool level = MUTE_LOCK ? !MUTE_VAL : (activePlay ? !MUTE_VAL : MUTE_VAL);
-                digitalWrite(MUTE_PIN, level);
+                if (muteForBt) {
+                    digitalWrite(MUTE_PIN, MUTE_VAL);
+                } else {
+                    const bool activePlay = player.isRunning();
+                    const bool level = MUTE_LOCK ? !MUTE_VAL : (activePlay ? !MUTE_VAL : MUTE_VAL);
+                    digitalWrite(MUTE_PIN, level);
+                }
             }
-            if (display.ready()) {
+                        if (display.ready()) {
                 display.putRequest(DSPRSSI, netserver.getRSSI());
             }
         }
-
         if (_pendingWsStatus) {
             _pendingWsStatus = false;
             sendStatusToWs();
         }
     }
 
-        if (_sourceVolBoostTries > 0 && (int32_t)(now - _sourceVolBoostMs) >= 0) {
+              if (_sourceVolBoostTries > 0 && (int32_t)(now - _sourceVolBoostMs) >= 0) {
         _sourceVolBoostTries--;
-        _sourceVolBoostMs = now + 800UL;
         if (isSource() && _state.status.connection == JBT_CONN_CONNECTED) {
-            uint8_t maxModVol = 127;
-            _sendFrame(JBT_MSG_SET_VOLUME, &maxModVol, 1);
-        } else {
+                        if (_sourceVolBoostTries >= 2) {
+                _sourceVolBoostMs = now + 200UL;
+                uint8_t zeroModVol = 0;
+                _sendFrame(JBT_MSG_SET_VOLUME, &zeroModVol, 1);
+            } else {
+                _sourceVolBoostMs = now + 600UL;
+                uint8_t maxModVol = 127;
+                _sendFrame(JBT_MSG_SET_VOLUME, &maxModVol, 1);
+                if (_sourceFadeInPending) {
+                    _sourceFadeInPending = false;
+                    _sourceFadingIn = true;
+                    _fadeVolCurrent = 0;
+                    _fadeStepMs = now;
+                    player.setMute(false);
+                }
+            }
+                } else {
             _sourceVolBoostTries = 0;
+            _sourceFadeInPending = false;
+            _sourceFadingIn = false;
+            player.setMute(false);
+            player.setAudioGainOnly(config.store.volume);
         }
+    }
+
+            // Плавный подъём громкости (Fade-In ~3 секунды) до уровня, который был до подключения
+    if (_sourceFadingIn && (uint32_t)(now - _fadeStepMs) >= 90UL) {
+        _fadeStepMs = now;
+        const uint8_t targetVol = _savedTargetVol;
+        uint8_t step = targetVol > 30 ? (targetVol / 30) : 1;
+        if (_fadeVolCurrent + step >= targetVol) {
+            _fadeVolCurrent = targetVol;
+            _sourceFadingIn = false;
+        } else {
+            _fadeVolCurrent += step;
+        }
+        player.setVol(_fadeVolCurrent);
+    }
+
+
+
+
+
+
+
+        // Если колонка не подключилась за 4 секунды — возвращаем звук на встроенный динамик
+    if (_sourceFadeInPending && !_sourceFadingIn &&
+        _state.status.connection != JBT_CONN_CONNECTED &&
+        (uint32_t)(now - _sourceMuteStartMs) >= 4000UL) {
+        _sourceFadeInPending = false;
+        player.setMute(false);
+        player.setVol(config.store.volume);
     }
 
     if (now - _lastPingMs > 2000) {
         _lastPingMs = now;
         _sendFrame(JBT_MSG_PING);
     }
+
 
 }
 
@@ -147,28 +207,36 @@ void BtBridge::_onFrame(const jbt_frame_t& frame) {
         return;
     }
 
-    uint32_t changed = bt_link_model_apply(&_state, &frame);
+            uint32_t changed = bt_link_model_apply(&_state, &frame);
 
-            if ((changed & BT_LINK_CHANGED_STATUS) || frame.type == JBT_MSG_STATUS) {
-        if ((changed & BT_LINK_CHANGED_STATUS) &&
-            _state.status.mode == JBT_MODE_SOURCE &&
-            _state.status.connection == JBT_CONN_CONNECTED) {
-            // Запускаем 3-кратную установку громкости колонки на 127 (через 600, 1400 и 2200 мс),
-            // когда колонка гарантированно откроет канал AVRCP Absolute Volume
-            _sourceVolBoostTries = 3;
-            _sourceVolBoostMs = millis() + 600UL;
-            if (_state.status.play != JBT_PLAY_PLAYING) {
-                sendKey(JBT_KEY_PLAY);
+           static uint8_t s_lastConnState = 255;
+    if ((changed & BT_LINK_CHANGED_STATUS) || frame.type == JBT_MSG_STATUS) {
+        const uint8_t curConn = _state.status.connection;
+        if (_state.status.mode == JBT_MODE_SOURCE && curConn != s_lastConnState) {
+            s_lastConnState = curConn;
+            if (curConn == JBT_CONN_CONNECTED) {
+                if (MUTE_PIN != 255) digitalWrite(MUTE_PIN, MUTE_VAL);
+                player.snapVolumeZero();
+                uint8_t zeroModVol = 0;
+                _sendFrame(JBT_MSG_SET_VOLUME, &zeroModVol, 1);
+                _sourceVolBoostTries = 5;
+                _sourceVolBoostMs = millis() + 200UL;
+                config.onBtSpeakerActiveChanged(true);
             }
+        } else if (_state.status.mode != JBT_MODE_SOURCE) {
+            s_lastConnState = 255;
         }
+
+
+
         _pendingPinsUpdate = true;
         _pendingWsStatus = true;
         _pendingUpdateMs = millis();
     }
 
 
-
     auto isValidMeta = [](const char* s) -> bool {
+
         if (!s || s[0] == '\0') return false;
         if (strcasecmp(s, "Not Provided") == 0 || strcasecmp(s, "Unknown") == 0) return false;
         if (strstr(s, "Отсутствует") != nullptr || strstr(s, "отсутствует") != nullptr) return false;
@@ -245,24 +313,39 @@ void BtBridge::_onFrame(const jbt_frame_t& frame) {
 
 void BtBridge::setMode(jbt_mode_t mode) {
     _wantedMode = mode;
-    if (mode == JBT_MODE_SOURCE) {
-        uint8_t busCfg[2] = { (uint8_t)JBT_SINK_BUS_DRIVE, 32 };
-        _sendFrame(JBT_MSG_BUS, busCfg, sizeof(busCfg));
-        delay(10);
-    }
     uint8_t m = (uint8_t)mode;
     _sendFrame(JBT_MSG_SET_MODE, &m, 1);
+
     if (mode == JBT_MODE_SINK) {
         delay(20);
         uint8_t pair = 1;
         _sendFrame(JBT_MSG_PAIRING, &pair, 1);
-    }
-        if (mode == JBT_MODE_SINK) {
-        setVolumeYo(config.store.volume);
+        if (_sourceFadeInPending || _sourceFadingIn) {
+            _sourceFadeInPending = false;
+            _sourceFadingIn = false;
+            player.setMute(false);
+            player.setVol(config.store.volume);
+        }
+                setVolumeYo(config.store.volume);
     } else if (mode == JBT_MODE_SOURCE) {
-        uint8_t modVol = 110;
-        _sendFrame(JBT_MSG_SET_VOLUME, &modVol, 1);
+        uint8_t zeroModVol = 0;
+        _sendFrame(JBT_MSG_SET_VOLUME, &zeroModVol, 1);
+    } else {
+
+
+
+
+
+        if (_sourceFadeInPending || _sourceFadingIn) {
+            _sourceFadeInPending = false;
+            _sourceFadingIn = false;
+            player.setMute(false);
+            player.setVol(config.store.volume);
+        }
     }
+
+
+
 
 }
 
@@ -306,6 +389,40 @@ void BtBridge::connect(const char* macStr) {
 
 void BtBridge::disconnect() {
     _sendFrame(JBT_MSG_DISCONNECT);
+}
+void BtBridge::triggerSourceFadeIn() {
+    triggerSourceFadeInTo(config.store.volume);
+}
+
+void BtBridge::triggerSourceFadeInTo(uint8_t targetVol) {
+    if (!isSource()) return;
+    _savedTargetVol = targetVol > 0 ? targetVol : 12;
+    player.snapVolumeZero();
+    _sourceFadeInPending = true;
+    _sourceFadingIn = false;
+    if (_sourceVolBoostTries == 0) {
+        _sourceVolBoostTries = 1;
+        _sourceVolBoostMs = millis() + 350UL;
+    }
+}
+
+void BtBridge::triggerFadeInTo(uint8_t targetVol) {
+    _savedTargetVol = targetVol > 0 ? targetVol : 12;
+    player.snapVolumeZero();
+    _sourceFadeInPending = false;
+    _sourceFadingIn = true;
+    _fadeVolCurrent = 0;
+    _fadeStepMs = millis();
+    player.setMute(false);
+}
+
+
+
+
+void BtBridge::cancelSourceFadeIn() {
+    _sourceFadeInPending = false;
+    _sourceFadingIn = false;
+    player.setMute(false);
 }
 
 void BtBridge::sendStatusToWs() {

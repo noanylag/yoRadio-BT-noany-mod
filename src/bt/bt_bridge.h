@@ -25,9 +25,19 @@ public:
         void scan(bool enable);
     void connect(const char* macStr);
     void disconnect();
-            void requestStatus() { _sendFrame(JBT_MSG_GET_STATUS); }
+                          void requestStatus() { _sendFrame(JBT_MSG_GET_STATUS); }
     void sendStatusToWs();
+       void triggerSourceFadeIn();
+    void triggerSourceFadeInTo(uint8_t targetVol);
+    void triggerFadeInTo(uint8_t targetVol);
+    void cancelSourceFadeIn();
+
+    bool isSourceFadingIn() const { return _sourceFadingIn; }
+
+
     uint16_t vuLevel = 0;
+
+
     bool isAudioActive() const { return _lastAudioMs > 0 && (uint32_t)(millis() - _lastAudioMs) < 1500UL; }
 
     
@@ -52,8 +62,17 @@ private:
     bool _pendingWsStatus = false;
     bool _pendingPinsUpdate = false;
     uint32_t _pendingUpdateMs = 0;
-    uint32_t _sourceVolBoostMs = 0;
+      uint32_t _sourceVolBoostMs = 0;
     uint8_t _sourceVolBoostTries = 0;
+         bool _sourceFadeInPending = false;
+    bool _sourceFadingIn = false;
+    uint8_t _fadeVolCurrent = 0;
+    uint8_t _savedTargetVol = 12;
+    uint32_t _fadeStepMs = 0;
+    uint32_t _sourceMuteStartMs = 0;
+
+
+    
 
 
     jbt_mode_t _wantedMode = JBT_MODE_OFF;

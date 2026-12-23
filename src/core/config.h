@@ -184,7 +184,10 @@ uint8_t   screensaver6E5CCycleMin;
 #if IR_PIN!=255
   uint8_t   irActionBtSource;
 #endif
+  uint8_t   btSinkVolume;
+  uint8_t   btSpkVolume;
 };
+
 
 
 #if IR_PIN!=255
@@ -243,9 +246,11 @@ class Config {
     char _stationBuf[BUFLEN/2];
   public:
     uint16_t grndlevel;
-    Config() {};
+        Config() {};
     void loopBluetooth();
     bool bluetoothPinReady() const;
+    void onBtSpeakerActiveChanged(bool active);
+
 #if IR_PIN!=255
     void saveIR();
     uint64_t irCode(uint8_t button, uint8_t slot) const;

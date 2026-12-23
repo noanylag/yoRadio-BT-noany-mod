@@ -89,9 +89,11 @@ class Player: public Audio {
     bool isPaused() const { return _sdPaused; }
     void pauseSD();
     void toggle();
-    void stepVol(bool up);
+        void stepVol(bool up);
     void setVol(uint8_t volume);
+    void setAudioGainOnly(uint8_t vol254) { Audio::setVolume(volToI2S(vol254)); }
     uint8_t volToI2S(uint8_t volume);
+
     void stopInfo();
     void setOutputPins(bool isPlaying, bool bluetoothTransition = false);
         void setResumeFilePos(uint32_t pos) { _resumeFilePos = pos; }

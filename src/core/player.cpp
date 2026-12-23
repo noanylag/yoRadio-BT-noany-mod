@@ -63,6 +63,8 @@ void Player::init() {
     #if !I2S_INTERNAL
       #ifndef I2S_MCLK
         setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
+		setOutputSampleRate(SR_44100);
+
       #else
         setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT, I2S_MCLK);
       #endif
@@ -222,10 +224,16 @@ void Player::loop() {
         _toggleSDPause();
         break;
       }
-                  case PR_VOL: {
+                        case PR_VOL: {
         cancelFadeIn();
         _fadeOutActive = false;
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+        if (!btBridge.isSourceFadingIn()) {
+          btBridge.cancelSourceFadeIn();
+        }
+#endif
         config.setVolume(requestP.payload);
+
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
         if (config.bluetoothActive && btBridge.isSink()) {
           btBridge.setVolumeYo(requestP.payload);
@@ -265,6 +273,12 @@ void Player::loop() {
       default: break;
     }
   }
+  #if defined(USE_SD) || defined(USE_USB_HOST)
+  if (config.getMode() == PM_SDCARD && isRunning() && inBufferFilled() < 65536) {
+    Audio::loop();
+  }
+#endif
+
   Audio::loop();
 
   if (_mutePinPending &&
@@ -361,9 +375,17 @@ void Player::_play(uint16_t stationId, bool wakeDisplay) {
   setOutputPins(false);
   remoteStationName = false;
   
-  if(!config.prepareForPlaying(stationId, wakeDisplay)) return;
+    if(!config.prepareForPlaying(stationId, wakeDisplay)) return;
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if (btBridge.isSource() && btBridge.state().status.connection == JBT_CONN_CONNECTED) {
+    btBridge.triggerSourceFadeIn();
+  } else {
+    _loadVol(config.store.volume);
+  }
+#else
   _loadVol(config.store.volume);
-  
+#endif
+
   bool isConnected = false;
   if(config.getMode()==PM_SDCARD && (SDC_CS!=255 || config.store.usbHostMode)){
     uint32_t resumePos = 0;

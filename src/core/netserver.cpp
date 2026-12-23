@@ -89,6 +89,30 @@ static void stopSdPlaybackIfActive() {
   }
 }
 
+static void enterFileExplorerMode() {
+  if (player.isRunning() || player.isPaused()) {
+    player.sendCommand({PR_STOP, 0});
+  }
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+  if (config.bluetoothActive && btBridge.state().status.play == JBT_PLAY_PLAYING) {
+    btBridge.sendKey(JBT_KEY_PAUSE);
+  }
+#endif
+  if (!netserver.explorerMode || display.mode() != UPDATING) {
+    netserver.explorerMode = true;
+    display.putRequest(NEWMODE, UPDATING);
+  }
+}
+
+static void exitFileExplorerMode() {
+  if (!netserver.explorerMode) return;
+  netserver.explorerMode = false;
+  if (display.mode() == UPDATING) {
+    display.putRequest(NEWMODE, config.bluetoothActive ? BLUETOOTH : PLAYER);
+  }
+}
+
+
 static void reindexSDTask(void *parameter) {
   NetServer *server = static_cast<NetServer*>(parameter);
   const uint8_t clientId = server->sdReindexClientId;
@@ -544,8 +568,10 @@ const dz = document.getElementById('dropzone');
 dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
 dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
 dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('dragover'); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+window.addEventListener('pagehide', () => navigator.sendBeacon('/api/fs/exit'));
 loadDir('/');
 </script>
+
 </body>
 </html>
 )rawliteral";
@@ -566,11 +592,14 @@ bool NetServer::begin(bool quiet) {
   webserver.onFileUpload(handleUpload);
 #if defined(USE_SD) || defined(USE_USB_HOST)
   webserver.on("/files", HTTP_GET, [](AsyncWebServerRequest *request) {
+    enterFileExplorerMode();
     request->send_P(200, "text/html; charset=utf-8", files_html);
   });
 
   webserver.on("/api/fs/list", HTTP_GET, [](AsyncWebServerRequest *request) {
+    enterFileExplorerMode();
     if (!ensureStorageMounted()) { request->send(503, "text/plain", "Storage busy or not ready"); return; }
+
     String dir = request->hasParam("dir") ? request->getParam("dir")->value() : "/";
     if (!dir.startsWith("/")) dir = "/" + dir;
     if (dir.length() > 1 && dir.endsWith("/")) dir.remove(dir.length() - 1);
@@ -727,6 +756,10 @@ bool NetServer::begin(bool quiet) {
     }
   );
 
+webserver.on("/api/fs/exit", HTTP_POST, [](AsyncWebServerRequest *request) {
+  exitFileExplorerMode();
+  request->send(200, "text/plain", "OK");
+});
 
 
     webserver.on("/api/fs/reindex", HTTP_POST, [](AsyncWebServerRequest *request) {
@@ -859,7 +892,12 @@ void NetServer::processQueue(){
           bool dbgact = false, nxtn=false;
           nsBuf[0]='\0';
           APPEND_GROUP("group_wifi");
-          if (network.status == CONNECTED) {
+                    if (network.status == CONNECTED) {
+                                                                APPEND_GROUP("group_system");
+          #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+                                                                APPEND_GROUP("group_bt");
+          #endif
+
                                                                 APPEND_GROUP("group_system");
             if (BRIGHTNESS_PIN != 255 || DSP_CAN_FLIPPED || DSP_MODEL == DSP_NOKIA5110 || dbgact)    APPEND_GROUP("group_display");
           #ifdef USE_NEXTION
@@ -1611,14 +1649,16 @@ void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventTyp
 
 #if IR_PIN!=255
       {
-        char features[64];
+        char features[96];
         snprintf(features, sizeof(features),
-                 "{\"irfeatures\":{\"sd\":%s,\"power\":%s}}",
+                 "{\"irfeatures\":{\"sd\":%s,\"power\":%s,\"bt\":%s}}",
                  SDC_CS != 255 ? "true" : "false",
-                 POWER_PIN != 255 ? "true" : "false");
+                 POWER_PIN != 255 ? "true" : "false",
+                 (BLUETOOTH_ENABLED) ? "true" : "false");
         client->text(features);
       }
 #endif
+
       break;
     case WS_EVT_DISCONNECT: if (config.store.audioinfo) Serial.printf("[WEBSOCKET] client #%lu disconnected\n", client->id()); break;
     case WS_EVT_DATA: netserver.onWsMessage(arg, data, len, client->id()); break;
@@ -1713,12 +1753,16 @@ void handleNotFound(AsyncWebServerRequest * request) {
     request->send(200, "text/html", netserver.nsBuf);
     return;
   }
-  if (strcmp(request->url().c_str(), "/settings.html") == 0 || strcmp(request->url().c_str(), "/update.html") == 0 || strcmp(request->url().c_str(), "/ir.html") == 0){
+    if (strcmp(request->url().c_str(), "/settings.html") == 0 || strcmp(request->url().c_str(), "/update.html") == 0 || strcmp(request->url().c_str(), "/ir.html") == 0){
+#if defined(USE_SD) || defined(USE_USB_HOST)
+    exitFileExplorerMode();
+#endif
     AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", index_html);
     response->addHeader("Cache-Control","max-age=31536000");
     request->send(response);
     return;
   }
+
   if (request->method() == HTTP_GET && request->url() == "/webboard") {
     request->send_P(200, "text/html", emptyfs_html);
     return;
@@ -1755,6 +1799,9 @@ void handleIndex(AsyncWebServerRequest * request) {
     }
 #endif
   if (strcmp(request->url().c_str(), "/") == 0 && request->params() == 0) {
+#if defined(USE_SD) || defined(USE_USB_HOST)
+    exitFileExplorerMode();
+#endif
     if(network.status == CONNECTED) {
       AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", index_html);
       response->addHeader("Cache-Control","max-age=31536000");

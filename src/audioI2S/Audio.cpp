@@ -17,6 +17,11 @@
 
 #if VS1053_CS==255
 #include "../core/config.h"
+#include "../core/config.h"
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+#include "../bt/bt_bridge.h"
+#endif
+
 #include "Audio.h"
 #include "aac_decoder/aac_decoder.h"
 #include "flac_decoder/flac_decoder.h"
@@ -28,7 +33,8 @@
 
 // constants
 constexpr size_t m_frameSizeWav = 4096;
-constexpr size_t m_frameSizeMP3 = 18000;         //  more than one icy-metaint
+constexpr size_t m_frameSizeMP3 = 4096;          //  быстрый старт декодирования без пауз на SD 320kbps
+
 constexpr size_t m_frameSizeAAC = 18000;         //  more than one icy-metaint
 constexpr size_t m_frameSizeFLAC = UINT16_MAX;   // max ogg size
 constexpr size_t m_frameSizeOPUS = UINT16_MAX;   // max ogg size
@@ -4123,9 +4129,14 @@ void Audio::processLocalFile() {
         return;
     }
 
-    m_prlf.availableBytes = min(InBuff.writeSpace(), (size_t)(m_audioFileSize - m_audioFilePosition));
-    m_prlf.bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_prlf.availableBytes, (uint32_t)4096));
-    if (m_prlf.bytesAddedToBuffer > 0) { InBuff.bytesWritten(m_prlf.bytesAddedToBuffer); }
+                   m_prlf.availableBytes = min(InBuff.writeSpace(), (size_t)(m_audioFileSize - m_audioFilePosition));
+    if (m_prlf.availableBytes > 0) {
+      m_prlf.bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_prlf.availableBytes, (uint32_t)16384));
+      if (m_prlf.bytesAddedToBuffer > 0) { InBuff.bytesWritten(m_prlf.bytesAddedToBuffer); }
+    }
+
+
+
     if (m_audioDataSize && m_audioFilePosition >= m_audioDataSize) {
         if (!m_f_allDataReceived) m_f_allDataReceived = true;
     }
@@ -5827,10 +5838,11 @@ bool Audio::i2s_config() {
 #else
     m_i2s_chan_cfg.id = m_i2s_items.i2s_num; // I2S_NUM_AUTO, I2S_NUM_0, I2S_NUM_1
 #endif
-    m_i2s_chan_cfg.role = I2S_ROLE_MASTER;                 // I2S controller master role, bclk and lrc signal will be set to output
-    m_i2s_chan_cfg.dma_desc_num = settings.DMA_DESC_NUM;   // number of DMA buffer
+           m_i2s_chan_cfg.dma_desc_num = settings.DMA_DESC_NUM;   // number of DMA buffer
     m_i2s_chan_cfg.dma_frame_num = settings.DMA_FRAME_NUM; // I2S frame number in one DMA buffer.
+
     m_i2s_chan_cfg.auto_clear = true;                      // i2s will always send zero automatically if no data to send
+
     m_i2s_chan_cfg.allow_pd = false;
     m_i2s_chan_cfg.intr_priority = 2;
     result = i2s_new_channel(&m_i2s_chan_cfg, &m_i2s_tx_handle, NULL);
@@ -5921,6 +5933,7 @@ bool Audio::setPinout(uint8_t BCLK, uint8_t LRC, uint8_t DOUT, int8_t MCLK) {
         goto exit;
     }
     I2Sstart();
+    setOutputSampleRate(SR_44100);
 
 exit:
 
@@ -6345,9 +6358,15 @@ void Audio::reconfigI2S() {
     } else {
         m_i2s_std_cfg.clk_cfg.sample_rate_hz = m_i2s_items.sampleRate;
     }
-    i2s_channel_reconfig_std_clock(m_i2s_tx_handle, &m_i2s_std_cfg.clk_cfg);
+        i2s_channel_reconfig_std_clock(m_i2s_tx_handle, &m_i2s_std_cfg.clk_cfg);
     i2s_channel_enable(m_i2s_tx_handle);
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+    if (btBridge.isSource() && m_i2s_std_cfg.clk_cfg.sample_rate_hz >= 8000) {
+        btBridge.sendI2SFormat(m_i2s_std_cfg.clk_cfg.sample_rate_hz, 32, 2);
+    }
+#endif
 }
+
 //*************************************************************************************************************
 void Audio::calculateVUlevel(int32_t* sample) { // Envelope-Follower
 
@@ -7898,7 +7917,7 @@ void Audio::startAudioTask() {
     }
     m_f_audioTaskIsRunning = true;
 
-    m_audioTaskHandle = xTaskCreateStaticPinnedToCore(&Audio::audioTaskWrapper, /* Function to implement the task */
+           m_audioTaskHandle = xTaskCreateStaticPinnedToCore(&Audio::audioTaskWrapper, /* Function to implement the task */
                                                       "PeriodicTask",           /* Name of the task */
                                                       AUDIO_STACK_SIZE,         /* Stack size in words */
                                                       this,                     /* Task input parameter */
@@ -7907,6 +7926,8 @@ void Audio::startAudioTask() {
                                                       &xAudioTaskBuffer,        /* Memory for the task's control block */
                                                       m_audioTaskCoreId         /* Core where the task should run */
     );
+
+
 }
 
 void Audio::stopAudioTask() {
@@ -7937,12 +7958,15 @@ void Audio::audioTask() {
 }
 
 void Audio::performAudioTask() {
-    if (m_decoder) {
+          if (m_decoder) {
         xSemaphoreTake(mutex_audioTask, 0.3 * configTICK_RATE_HZ);
-        while (m_validSamples) {
-            vTaskDelay(20 / portTICK_PERIOD_MS);
+                while (m_validSamples) {
+            vTaskDelay(10 / portTICK_PERIOD_MS);
             playChunk();
         } // I2S buffer full
+
+
+
         playAudioData();
         xSemaphoreGive(mutex_audioTask);
         gain_ramp();

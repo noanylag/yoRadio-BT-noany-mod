@@ -487,10 +487,10 @@ void irLoop() {
             return;
           }
 #endif
-                              if (config.bluetoothActive) {
-            
+                              #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+          if (config.bluetoothActive) {
             switch (action) {
-                           case IR_BLUETOOTH:
+              case IR_BLUETOOTH:
               case IR_AST:
                 if (!irResults.repeat) config.toggleBluetooth();
                 break;
@@ -499,8 +499,7 @@ void irLoop() {
                   cmd.exec("btsource", btBridge.isSource() ? "0" : "1", 0);
                 }
                 break;
-
-                            case IR_UP:
+              case IR_UP:
                 controlsEvent(true);
                 irVolRepeat = 1;
                 break;
@@ -508,16 +507,13 @@ void irLoop() {
                 controlsEvent(false);
                 irVolRepeat = 2;
                 break;
-
-                            case IR_PLAY:
+              case IR_PLAY:
               case IR_PAUSE:
                 if (!irResults.repeat) {
-                                    bool playing = (btBridge.state().status.play == JBT_PLAY_PLAYING);
+                  bool playing = (btBridge.state().status.play == JBT_PLAY_PLAYING);
                   btBridge.sendKey(playing ? JBT_KEY_PAUSE : JBT_KEY_PLAY);
-
                 }
                 break;
-
               case IR_NEXT:
               case IR_SD_NEXT:
               case IR_SEEK_FORWARD:
@@ -534,6 +530,9 @@ void irLoop() {
             irrecv.resume();
             return;
           }
+#endif
+
+
 
 
 
@@ -660,12 +659,16 @@ void irLoop() {
                 config.toggleBluetooth();
                 break;
               }
-            case IR_BT_SOURCE: {
+                        case IR_BT_SOURCE: {
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
                 if (!irResults.repeat) {
                   cmd.exec("btsource", btBridge.isSource() ? "0" : "1", 0);
                 }
+#endif
                 break;
               }
+
+
 
             case IR_0: { irNumber(0); break; }
             case IR_1: { irNumber(1); break; }
@@ -1006,13 +1009,18 @@ void onBtnMultiClick(int id) {
 #if (BRIGHTNESS_PIN!=255)
   faderReset();
 #endif
+#if ISPUSHBUTTONS
   if ((controlEvt_e)id != EVT_ENCBTNB) return;
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
   if (button[3].getNumberClicks() == 3) {
     cmd.exec("btsource", btBridge.isSource() ? "0" : "1", 0);
   }
 #endif
+#else
+  (void)id;
+#endif
 }
+
 
 void setIRTolerance(uint8_t tl){
 
