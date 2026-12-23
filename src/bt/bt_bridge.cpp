@@ -129,8 +129,8 @@ void BtBridge::loop() {
         }
     }
 
-            // Плавный подъём громкости (Fade-In ~3 секунды) до уровня, который был до подключения
-    if (_sourceFadingIn && (uint32_t)(now - _fadeStepMs) >= 90UL) {
+                // Плавный подъём громкости до уровня, который был до подключения
+    if (_sourceFadingIn && (uint32_t)(now - _fadeStepMs) >= _fadeStepIntervalMs) {
         _fadeStepMs = now;
         const uint8_t targetVol = _savedTargetVol;
         uint8_t step = targetVol > 30 ? (targetVol / 30) : 1;
@@ -142,10 +142,6 @@ void BtBridge::loop() {
         }
         player.setVol(_fadeVolCurrent);
     }
-
-
-
-
 
 
 
@@ -390,13 +386,14 @@ void BtBridge::connect(const char* macStr) {
 void BtBridge::disconnect() {
     _sendFrame(JBT_MSG_DISCONNECT);
 }
-void BtBridge::triggerSourceFadeIn() {
-    triggerSourceFadeInTo(config.store.volume);
+void BtBridge::triggerSourceFadeIn(bool fast) {
+    triggerSourceFadeInTo(config.store.volume, fast);
 }
 
-void BtBridge::triggerSourceFadeInTo(uint8_t targetVol) {
+void BtBridge::triggerSourceFadeInTo(uint8_t targetVol, bool fast) {
     if (!isSource()) return;
     _savedTargetVol = targetVol > 0 ? targetVol : 12;
+    _fadeStepIntervalMs = fast ? 30UL : 90UL;
     player.snapVolumeZero();
     _sourceFadeInPending = true;
     _sourceFadingIn = false;
@@ -405,9 +402,9 @@ void BtBridge::triggerSourceFadeInTo(uint8_t targetVol) {
         _sourceVolBoostMs = millis() + 350UL;
     }
 }
-
-void BtBridge::triggerFadeInTo(uint8_t targetVol) {
+void BtBridge::triggerFadeInTo(uint8_t targetVol, bool fast) {
     _savedTargetVol = targetVol > 0 ? targetVol : 12;
+    _fadeStepIntervalMs = fast ? 30UL : 90UL;
     player.snapVolumeZero();
     _sourceFadeInPending = false;
     _sourceFadingIn = true;
@@ -415,9 +412,6 @@ void BtBridge::triggerFadeInTo(uint8_t targetVol) {
     _fadeStepMs = millis();
     player.setMute(false);
 }
-
-
-
 
 void BtBridge::cancelSourceFadeIn() {
     _sourceFadeInPending = false;

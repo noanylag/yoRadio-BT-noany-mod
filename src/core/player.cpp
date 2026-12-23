@@ -366,6 +366,7 @@ void Player::setOutputPins(bool isPlaying, bool bluetoothTransition) {
 
 void Player::_play(uint16_t stationId, bool wakeDisplay) {
   log_i("%s called, stationId=%d", __func__, stationId);
+  const bool wasPlayingWeb = (_status == PLAYING || isRunning()) && (config.getMode() == PM_WEB);
   if (_sdPaused) Audio::pauseResume();
   _sdPaused = false;
   _fadeOutActive = false;
@@ -377,13 +378,18 @@ void Player::_play(uint16_t stationId, bool wakeDisplay) {
   
     if(!config.prepareForPlaying(stationId, wakeDisplay)) return;
 #if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
-  if (btBridge.isSource() && btBridge.state().status.connection == JBT_CONN_CONNECTED) {
-    btBridge.triggerSourceFadeIn();
+  const bool btSpkConnected = btBridge.isSource() && (btBridge.state().status.connection == JBT_CONN_CONNECTED);
+  if (btSpkConnected || wasPlayingWeb) {
+    snapVolumeZero();
   } else {
     _loadVol(config.store.volume);
   }
 #else
-  _loadVol(config.store.volume);
+  if (wasPlayingWeb) {
+    snapVolumeZero();
+  } else {
+    _loadVol(config.store.volume);
+  }
 #endif
 
   bool isConnected = false;
@@ -413,9 +419,27 @@ void Player::_play(uint16_t stationId, bool wakeDisplay) {
     _status = PLAYING;
     config.configPostPlaying(stationId);
     setOutputPins(true);
+#if defined(BLUETOOTH_ENABLED) && BLUETOOTH_ENABLED
+    if (btSpkConnected) {
+      if (wasPlayingWeb) {
+        btBridge.triggerFadeInTo(config.store.volume, true);
+      } else {
+        btBridge.triggerSourceFadeIn(false);
+      }
+    } else if (wasPlayingWeb) {
+      btBridge.triggerFadeInTo(config.store.volume, true);
+    }
+#else
+    if (wasPlayingWeb && config.store.volume > 0) {
+      startFadeIn(config.store.volume, 1);
+      _fadeIntervalMs = 25;
+    }
+#endif
+
     if (player_on_start_play) player_on_start_play();
     pm.on_start_play();
   }else{
+
     telnet.printf("##ERROR#:\tError connecting to %.128s\n", config.station.url);
     snprintf(config.tmpBuf, sizeof(config.tmpBuf), "Error connecting to %.128s", config.station.url); setError();
     _stop(true);
