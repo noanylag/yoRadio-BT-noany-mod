@@ -1584,16 +1584,19 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
         if(SPIFFS.exists(PLAYLIST_SD_PATH)) SPIFFS.remove(PLAYLIST_SD_PATH);
         if(SPIFFS.exists(INDEX_SD_PATH)) SPIFFS.remove(INDEX_SD_PATH);
       }
-      freeSpace = (float)SPIFFS.totalBytes()/100*68-SPIFFS.usedBytes();
+            size_t total = SPIFFS.totalBytes();
+      size_t used  = SPIFFS.usedBytes();
+      freeSpace = (total > used + 4096) ? (int)(total - used - 4096) : 0;
       request->_tempFile = SPIFFS.open(TMP_PATH , "w");
     }else{
       
     }
     if (len) {
-      if(freeSpace>index+len){
+      if(freeSpace > (int)(index + len)){
         request->_tempFile.write(data, len);
       }
     }
+
     if (final) {
       request->_tempFile.close();
       freeSpace = 0;
